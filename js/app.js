@@ -25,14 +25,34 @@
   /* ------------------------------------------------------------------ */
   /* Estado                                                               */
   /* ------------------------------------------------------------------ */
-  let state = load();
+  /*
+   * Modos:
+   *   'loading'  cargando / comprobando la sesión
+   *   'local'    sin Firebase configurado: datos solo en este dispositivo
+   *   'login'    Firebase configurado y sin sesión: pantalla de acceso
+   *   'cloud'    sesión iniciada: datos del usuario en Firestore (sincronizados)
+   *   'error'    no se pudo cargar Firebase
+   */
+  let mode = 'loading';
+  let cloud = null;   // API de js/cloud.js
+  let user = null;    // { uid, email, name }
+  let fatalMsg = '';
+  let authMode = 'signin';
+  let state; // se inicializa al arrancar (ver "Arranque")
+  const UI_FIELDS = ['tab', 'dash', 'recYear', 'catalogTab', 'showHidden', 'lastLocationId', 'plateSel', 'plateTab'];
 
   function defaultState() {
-    const lang = (navigator.language || 'es').toLowerCase().startsWith('ca') ? 'ca' : 'es';
+    const saved = readLocal(STORE_KEY);
+    const lang = (saved && saved.lang) || ((navigator.language || 'es').toLowerCase().startsWith('ca') ? 'ca' : 'es');
     return {
       v: 1,
       lang,
-      theme: 'auto',
+      theme: (saved && saved.theme) || 'auto',
+      weightUnit: 'kg',
+      seasonStarts: { ...DEFAULT_SEASON_STARTS },
+      campaignStart: 9,
+      plateSel: null,      // bolets seleccionats a "Al Plat" (null = els que he collit)
+      plateTab: 'props',
       tab: 'records',
       species: PREDEFINED_SPECIES.map(s => ({ ...s, builtin: true, hidden: false })),
       locations: [],
@@ -45,11 +65,9 @@
     };
   }
 
-  function load() {
-    let s;
-    try { s = JSON.parse(localStorage.getItem(STORE_KEY)); } catch (e) { s = null; }
-    if (!s || typeof s !== 'object') return defaultState();
-    return normalize(s);
+  function readLocal(key) {
+    try { const s = JSON.parse(localStorage.getItem(key)); return s && typeof s === 'object' ? s : null; }
+    catch (e) { return null; }
   }
 
   function normalize(s) {
@@ -66,9 +84,97 @@
     return out;
   }
 
+  const uiKey = () => `${STORE_KEY}.ui.${user.uid}`;
+
   function save() {
-    try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
-    catch (e) { toast('⚠ ' + e.message); }
+    try {
+      if (mode === 'cloud') {
+        const ui = {};
+        UI_FIELDS.forEach(k => { ui[k] = state[k]; });
+        localStorage.setItem(uiKey(), JSON.stringify(ui));
+        cloud.write(toCloud(state));
+      } else if (mode === 'local') {
+        localStorage.setItem(STORE_KEY, JSON.stringify(state));
+      }
+    } catch (e) { toast('⚠ ' + e.message); }
+  }
+
+  /* ---------- Conversión estado <-> nube ---------- */
+  function isPristine(s) {
+    const p = PREDEFINED_SPECIES.find(x => x.id === s.id);
+    return !!(s.builtin && p && !s.hidden && p.es === s.es && p.ca === s.ca && p.sci === s.sci && p.ed === s.ed);
+  }
+  function toCloud(st) {
+    return {
+      prefs: { lang: st.lang, theme: st.theme, weightUnit: st.weightUnit, widgets: st.widgets, seasonStarts: st.seasonStarts, campaignStart: st.campaignStart },
+      outings: st.outings,
+      locations: st.locations,
+      species: st.species.filter(s => !isPristine(s)) // solo especies propias o editadas
+    };
+  }
+  function fromCloud(data) {
+    const p = data.prefs || {};
+    const stored = new Map(data.species.map(s => [s.id, s]));
+    const species = PREDEFINED_SPECIES.map(x => stored.get(x.id) || { ...x, builtin: true, hidden: false });
+    data.species.forEach(s => { if (!PREDEFINED_SPECIES.some(x => x.id === s.id)) species.push(s); });
+    return {
+      lang: p.lang || state.lang,
+      theme: p.theme || state.theme,
+      weightUnit: p.weightUnit || 'kg',
+      seasonStarts: p.seasonStarts && validSeasonStarts({ ...DEFAULT_SEASON_STARTS, ...p.seasonStarts }) ? { ...DEFAULT_SEASON_STARTS, ...p.seasonStarts } : { ...DEFAULT_SEASON_STARTS },
+      campaignStart: +p.campaignStart || 9,
+      widgets: Array.isArray(p.widgets) ? p.widgets : DEFAULT_WIDGETS.map(w => ({ ...w })),
+      species,
+      locations: data.locations,
+      outings: data.outings
+    };
+  }
+  function stable(v) {
+    if (Array.isArray(v)) return '[' + v.map(stable).join(',') + ']';
+    if (v && typeof v === 'object') return '{' + Object.keys(v).sort().filter(k => v[k] !== undefined).map(k => JSON.stringify(k) + ':' + stable(v[k])).join(',') + '}';
+    return JSON.stringify(v === undefined ? null : v);
+  }
+  function signature(st) {
+    const byId = arr => arr.slice().sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
+    const c = toCloud(st);
+    return stable({ prefs: c.prefs, outings: byId(c.outings), locations: byId(c.locations), species: byId(c.species) });
+  }
+
+  /* Datos recibidos de la nube (carga inicial y cambios desde otros dispositivos) */
+  function onCloudData(data) {
+    const next = fromCloud(data);
+    if (mode !== 'cloud') {
+      // Carga inicial: estado del usuario + preferencias de interfaz de este dispositivo
+      const ui = readLocal(uiKey()) || {};
+      const base = defaultState();
+      state = { ...base, ...next };
+      UI_FIELDS.forEach(k => { if (ui[k] !== undefined) state[k] = ui[k]; });
+      state.dash = { ...base.dash, ...(ui.dash || {}) };
+      mode = 'cloud';
+      offerLocalImport(data);
+      render();
+      return;
+    }
+    if (signature({ ...state, ...next }) !== signature(state)) {
+      Object.assign(state, next);
+      render();
+    }
+  }
+
+  /* Primer acceso: ofrece subir los datos que ya había en este dispositivo */
+  function offerLocalImport(data) {
+    const flag = `${STORE_KEY}.imported.${user.uid}`;
+    if (localStorage.getItem(flag)) return;
+    const local = readLocal(STORE_KEY);
+    const cloudEmpty = !data.outings.length && !data.locations.length && !data.species.length;
+    const n = local && Array.isArray(local.outings) ? local.outings.length : 0;
+    if (cloudEmpty && n > 0 && window.confirm(t('auth.importLocal', { n }))) {
+      const l = normalize(local);
+      Object.assign(state, { species: l.species, locations: l.locations, outings: l.outings, widgets: l.widgets });
+      save();
+      toast(t('settings.importOk'));
+    }
+    localStorage.setItem(flag, '1');
   }
 
   /* ------------------------------------------------------------------ */
@@ -83,13 +189,22 @@
   function t(key, params) {
     let s = (I18N[state.lang] && I18N[state.lang][key]) || I18N.es[key] || key;
     if (params) Object.keys(params).forEach(k => { s = s.replace('{' + k + '}', params[k]); });
-    return s;
+    // valores por defecto: unidad de peso elegida y meses de la temporada micológica
+    return s.replace('{u}', wUnit()).replace('{c}', () => campaignRange());
   }
   const lower = s => s.charAt(0).toLocaleLowerCase(locale()) + s.slice(1);
 
+  /* Unidad de peso: los datos se guardan siempre en kg; solo cambia cómo se muestran e introducen */
+  const wUnit = () => (state.weightUnit === 'g' ? 'g' : 'kg');
+  const wFactor = () => (wUnit() === 'g' ? 1000 : 1);
   const fmtInt = v => new Intl.NumberFormat(locale(), { maximumFractionDigits: 0 }).format(v || 0);
-  const fmtKg = v => new Intl.NumberFormat(locale(), { maximumFractionDigits: (v || 0) < 10 ? 2 : (v || 0) < 100 ? 1 : 0 }).format(v || 0) + ' kg';
-  const fmtMetric = metric => metric === 'weight' ? fmtKg : fmtInt;
+  // valor ya convertido a la unidad elegida
+  const fmtWDisp = v => wUnit() === 'g'
+    ? fmtInt(v) + ' g'
+    : new Intl.NumberFormat(locale(), { maximumFractionDigits: (v || 0) < 10 ? 2 : (v || 0) < 100 ? 1 : 0 }).format(v || 0) + ' kg';
+  // valor en kg (como se guarda)
+  const fmtW = kg => fmtWDisp((kg || 0) * wFactor());
+  const fmtMetric = metric => metric === 'weight' ? fmtWDisp : fmtInt;
 
   function todayISO() {
     const d = new Date();
@@ -104,15 +219,42 @@
     const wd = WEEKDAYS[state.lang][new Date(y, m - 1, d).getDay()];
     return `${wd} ${d} ${MONTHS[state.lang][m - 1].toLowerCase()} ${y}`;
   }
-  function seasonOf(m) {
-    if (m >= 3 && m <= 5) return 'spring';
-    if (m >= 6 && m <= 8) return 'summer';
-    if (m >= 9 && m <= 11) return 'autumn';
-    return 'winter';
+  /* Estaciones configurables: mes en que empieza cada una (termina el mes antes de la siguiente) */
+  const SEASONS = ['spring', 'summer', 'autumn', 'winter'];
+  const DEFAULT_SEASON_STARTS = { spring: 3, summer: 6, autumn: 9, winter: 12 };
+  const seasonStarts = () => ({ ...DEFAULT_SEASON_STARTS, ...(state.seasonStarts || {}) });
+  function validSeasonStarts(st) {
+    // en orden cíclico primavera → verano → otoño → invierno, todos distintos
+    const s = SEASONS.map(k => +st[k]);
+    if (new Set(s).size !== 4 || s.some(m => !(m >= 1 && m <= 12))) return false;
+    const rel = s.map(m => (m - s[0] + 12) % 12);
+    return rel[0] < rel[1] && rel[1] < rel[2] && rel[2] < rel[3];
   }
+  function seasonOf(m) {
+    const st = seasonStarts();
+    let best = 'winter', bestDist = 99;
+    SEASONS.forEach(k => { const d = (m - st[k] + 12) % 12; if (d < bestDist) { bestDist = d; best = k; } });
+    return best;
+  }
+  function seasonRange(k) {
+    const st = seasonStarts();
+    const i = SEASONS.indexOf(k);
+    const end = ((st[SEASONS[(i + 1) % 4]] - 2 + 12) % 12) + 1;
+    const M = MONTHS[state.lang];
+    return st[k] === end ? M[end - 1] : `${M[st[k] - 1]}–${M[end - 1]}`;
+  }
+  /* Temporada micológica: empieza en el mes elegido (por defecto septiembre) */
+  const campaignStart = () => +state.campaignStart || 9;
   function campaignOf(y, m) {
-    const start = m >= 9 ? y : y - 1;
+    const cs = campaignStart();
+    if (cs === 1) return String(y);
+    const start = m >= cs ? y : y - 1;
     return `${start}-${String((start + 1) % 100).padStart(2, '0')}`;
+  }
+  function campaignRange() {
+    const cs = campaignStart();
+    const M = MONTHS[state.lang];
+    return `${M[cs - 1]}–${M[(cs + 10) % 12]}`.toLowerCase();
   }
 
   const speciesById = id => state.species.find(s => s.id === id);
@@ -197,7 +339,7 @@
       if (!map.has(key)) map.set(key, new Set());
       map.get(key).add(r.outingId);
     } else {
-      map.set(key, (map.get(key) || 0) + (metric === 'weight' ? r.weight : r.count));
+      map.set(key, (map.get(key) || 0) + (metric === 'weight' ? r.weight * wFactor() : r.count));
     }
   }
 
@@ -322,8 +464,10 @@
     document.title = t('app.title');
     $('#langBtn').textContent = state.lang.toUpperCase();
     $$('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
+    const ready = mode === 'local' || mode === 'cloud';
+    $('#tabbar').hidden = !ready;
     $$('#tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === state.tab));
-    $('#fab').hidden = !(state.tab === 'records' || state.tab === 'dashboard');
+    $('#fab').hidden = !ready || !(state.tab === 'records' || state.tab === 'dashboard');
     $('#fab').setAttribute('aria-label', t('outing.new'));
   }
 
@@ -337,13 +481,90 @@
   function render() {
     applyChrome();
     const v = $('#view');
+    if (mode === 'loading' || mode === 'login' || mode === 'error') {
+      v.className = 'view view-auth';
+      if (mode === 'loading') v.innerHTML = `<div class="loading"><div class="spinner"></div><p class="muted">${t('auth.loading')}</p></div>`;
+      else if (mode === 'error') renderFatal(v);
+      else renderLogin(v);
+      return;
+    }
     v.className = 'view view-' + state.tab;
     switch (state.tab) {
       case 'dashboard': renderDashboard(v); break;
       case 'catalog': renderCatalog(v); break;
       case 'settings': renderSettings(v); break;
+      case 'plate': renderPlate(v); break;
       default: renderRecords(v);
     }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Vista: acceso (iniciar sesión / crear cuenta)                        */
+  /* ------------------------------------------------------------------ */
+  function authError(e) {
+    const code = (e && e.code) || '';
+    const key = 'auth.err.' + code.replace('auth/', '');
+    const msg = t(key);
+    return msg === key ? t('auth.err.generic') + (code ? ` (${code})` : '') : msg;
+  }
+
+  function renderLogin(v) {
+    const signup = authMode === 'signup';
+    v.innerHTML = `
+      <section class="auth">
+        <img src="icons/icon.svg" alt="" class="auth-logo">
+        <h2>${t('app.title')}</h2>
+        <p class="muted">${t('auth.subtitle')}</p>
+        <form class="card pad" id="authForm" novalidate>
+          <div class="seg tabs2">
+            <button class="seg-btn ${!signup ? 'on' : ''}" data-am="signin" type="button">${t('auth.signin')}</button>
+            <button class="seg-btn ${signup ? 'on' : ''}" data-am="signup" type="button">${t('auth.signup')}</button>
+          </div>
+          ${signup ? `<label class="f"><span>${t('auth.name')}</span><input name="name" autocomplete="name"></label>` : ''}
+          <label class="f"><span>${t('auth.email')}</span><input name="email" type="email" autocomplete="email" inputmode="email" required></label>
+          <label class="f"><span>${t('auth.password')}</span><input name="password" type="password" autocomplete="${signup ? 'new-password' : 'current-password'}" minlength="6" required></label>
+          ${signup ? `<p class="muted small">${t('auth.passwordHint')}</p>` : ''}
+          <p class="err" id="authErr" hidden></p>
+          <button class="btn primary block" type="submit" id="authOk">${signup ? t('auth.signupBtn') : t('auth.signinBtn')}</button>
+          ${!signup ? `<button class="btn ghost block small" type="button" id="forgot">${t('auth.forgot')}</button>` : ''}
+        </form>
+        <div class="or"><span>${t('auth.or')}</span></div>
+        <button class="btn ghost block google" type="button" id="google">
+          <svg viewBox="0 0 24 24" aria-hidden="true" class="g-logo"><path fill="#4285F4" stroke="none" d="M22.5 12.3c0-.8-.1-1.5-.2-2.2H12v4.2h5.9a5 5 0 0 1-2.2 3.3v2.7h3.5c2.1-1.9 3.3-4.7 3.3-8z"/><path fill="#34A853" stroke="none" d="M12 23c3 0 5.5-1 7.2-2.7l-3.5-2.7c-1 .7-2.2 1-3.7 1-2.9 0-5.3-1.9-6.2-4.5H2.2v2.8A11 11 0 0 0 12 23z"/><path fill="#FBBC05" stroke="none" d="M5.8 14.1a6.6 6.6 0 0 1 0-4.2V7.1H2.2a11 11 0 0 0 0 9.8z"/><path fill="#EA4335" stroke="none" d="M12 5.4c1.6 0 3 .6 4.2 1.6l3.1-3.1A11 11 0 0 0 2.2 7.1l3.6 2.8C6.7 7.3 9.1 5.4 12 5.4z"/></svg>
+          ${t('auth.google')}
+        </button>
+      </section>`;
+    const form = $('#authForm', v);
+    const err = $('#authErr', v);
+    const fail = e => { err.textContent = typeof e === 'string' ? e : authError(e); err.hidden = false; $('#authOk', v).disabled = false; };
+    $$('[data-am]', v).forEach(b => b.onclick = () => { authMode = b.dataset.am; render(); });
+    form.addEventListener('submit', async ev => {
+      ev.preventDefault();
+      err.hidden = true;
+      const email = form.email.value.trim(), pw = form.password.value;
+      if (!email || !pw) return fail(t('auth.err.missing-fields'));
+      $('#authOk', v).disabled = true;
+      try {
+        if (signup) await cloud.signUp(form.name.value.trim(), email, pw);
+        else await cloud.signIn(email, pw);
+      } catch (e) { fail(e); }
+    });
+    if (!signup) $('#forgot', v).onclick = async () => {
+      const email = form.email.value.trim();
+      if (!email) return fail(t('auth.err.need-email'));
+      try { await cloud.reset(email); toast(t('auth.resetSent')); } catch (e) { fail(e); }
+    };
+    $('#google', v).onclick = async () => {
+      err.hidden = true;
+      try { await cloud.google(); } catch (e) { if (e && e.code !== 'auth/popup-closed-by-user' && e.code !== 'auth/cancelled-popup-request') fail(e); }
+    };
+  }
+
+  function renderFatal(v) {
+    v.innerHTML = `<section class="empty"><h2>${t('auth.fatalTitle')}</h2><p>${t('auth.fatalText')}</p>
+      <p class="muted small">${esc(fatalMsg)}</p>
+      <button class="btn primary" type="button" id="retry">${t('auth.retry')}</button></section>`;
+    $('#retry', v).onclick = () => location.reload();
   }
 
   /* ------------------------------------------------------------------ */
@@ -386,10 +607,10 @@
       html += `<button class="card outing" data-id="${o.id}" type="button">
         <div class="outing-top">
           <span class="outing-date">${fmtDate(o.date)}</span>
-          <span class="outing-tot">${units ? fmtInt(units) + ' ' + t('records.units') : ''}${units && kg ? ' · ' : ''}${kg ? fmtKg(kg) : ''}</span>
+          <span class="outing-tot">${units ? fmtInt(units) + ' ' + t('records.units') : ''}${units && kg ? ' · ' : ''}${kg ? fmtW(kg) : ''}</span>
         </div>
         <div class="outing-loc">${esc(loc ? loc.name : t('common.noLocation'))}${loc && loc.area ? ` <span class="muted">· ${esc(loc.area)}</span>` : ''}</div>
-        <div class="tags">${o.items.map(i => `<span class="tag">${esc(spName(speciesById(i.speciesId)))}${i.count ? ` <b>${fmtInt(i.count)}</b>` : ''}${i.weight ? ` <b>${fmtKg(i.weight)}</b>` : ''}</span>`).join('')}</div>
+        <div class="tags">${o.items.map(i => `<span class="tag">${esc(spName(speciesById(i.speciesId)))}${i.count ? ` <b>${fmtInt(i.count)}</b>` : ''}${i.weight ? ` <b>${fmtW(i.weight)}</b>` : ''}</span>`).join('')}</div>
         ${o.notes ? `<div class="outing-notes">${esc(o.notes)}</div>` : ''}
       </button>`;
     });
@@ -441,7 +662,7 @@
         <label class="f grow"><span>${t('outing.species')}</span><select name="sp">${spOptions(it.speciesId)}</select></label>
         <div class="item-nums">
           <label class="f"><span>${t('outing.count')}</span><input name="count" type="number" inputmode="numeric" min="0" step="1" value="${esc(it.count)}"></label>
-          <label class="f"><span>${t('outing.weight')}</span><input name="weight" type="number" inputmode="decimal" min="0" step="0.01" value="${esc(it.weight)}"></label>
+          <label class="f"><span>${t('outing.weight')}</span><input name="weight" type="number" inputmode="decimal" min="0" step="${wUnit() === 'g' ? '1' : '0.01'}" value="${!(+it.weight) ? '' : +(it.weight * wFactor()).toFixed(3)}"></label>
           <button type="button" class="icon-btn rm-row" aria-label="${t('outing.removeRow')}"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 11v6M14 11v6M6 7l1 12h10l1-12M9 7V4h6v3"/></svg></button>
         </div>
       </div>`;
@@ -496,7 +717,7 @@
       const rows = $$('.item-row', items).map(r => ({
         speciesId: $('select', r).value,
         count: $('[name=count]', r).value === '' ? 0 : Math.max(0, Math.round(+$('[name=count]', r).value)),
-        weight: $('[name=weight]', r).value === '' ? 0 : Math.max(0, +(+$('[name=weight]', r).value).toFixed(3))
+        weight: $('[name=weight]', r).value === '' ? 0 : Math.max(0, +(+$('[name=weight]', r).value / wFactor()).toFixed(4))
       })).filter(r => r.speciesId && (r.count > 0 || r.weight > 0));
       const fail = m => { err.textContent = m; err.hidden = false; };
       if (!date) return fail(t('outing.errDate'));
@@ -649,7 +870,7 @@
       </div>
       <section class="kpis">
         <div class="kpi hero"><span class="kpi-l">${t('dash.kpi.units')}</span><span class="kpi-v">${fmtInt(units)}</span></div>
-        <div class="kpi"><span class="kpi-l">${t('dash.kpi.weight')}</span><span class="kpi-v">${fmtKg(kg)}</span></div>
+        <div class="kpi"><span class="kpi-l">${t('dash.kpi.weight')}</span><span class="kpi-v">${fmtW(kg)}</span></div>
         <div class="kpi"><span class="kpi-l">${t('dash.kpi.outings')}</span><span class="kpi-v">${fmtInt(outings)}</span></div>
         <div class="kpi"><span class="kpi-l">${t('dash.kpi.species')}</span><span class="kpi-v">${fmtInt(species)}</span></div>
       </section>
@@ -791,7 +1012,7 @@
       <ul class="list" id="spList">
         ${sortedSpecies(state.showHidden).map(s => `
           <li><button class="list-item" data-id="${s.id}" type="button" data-q="${esc((s.es + ' ' + s.ca + ' ' + s.sci).toLowerCase())}">
-            <span class="ed-dot ed-${s.ed}" title="${t('ed.' + s.ed)}"></span>
+            ${thumbHTML(s)}
             <span class="li-main">
               <span class="li-title">${esc(spName(s))}${s.hidden ? ` <span class="badge">${t('catalog.hidden')}</span>` : ''}${!s.builtin ? ` <span class="badge">${t('catalog.custom')}</span>` : ''}</span>
               <span class="li-sub">${s.sci ? `<i>${esc(s.sci)}</i> · ` : ''}${esc(s[other] || '')}</span>
@@ -819,7 +1040,8 @@
     v.innerHTML = html;
     $$('[data-ct]', v).forEach(b => b.onclick = () => { state.catalogTab = b.dataset.ct; save(); render(); });
     if (tab === 'species') {
-      $$('[data-id]', v).forEach(b => b.onclick = () => openSpecies(b.dataset.id));
+      $$('[data-id]', v).forEach(b => b.onclick = () => openSpeciesDetail(b.dataset.id));
+      loadThumbs(v);
       $('#addSp', v).onclick = () => openSpecies(null);
       $('#showHidden', v).onchange = e => { state.showHidden = e.target.checked; save(); render(); };
       $('#spSearch', v).oninput = e => {
@@ -839,6 +1061,16 @@
     const hasDemo = state.outings.some(o => o.demo) || state.locations.some(l => l.demo);
     const nRecs = state.outings.reduce((a, o) => a + o.items.length, 0);
     v.innerHTML = `
+      ${mode === 'cloud' ? `
+      <section class="card pad account">
+        <div class="avatar" aria-hidden="true">${esc((user.name || user.email || '?').trim().charAt(0).toUpperCase())}</div>
+        <div class="grow">
+          <div class="li-title">${esc(user.name || user.email)}</div>
+          ${user.name ? `<div class="muted small">${esc(user.email)}</div>` : ''}
+          <div class="muted small">☁ ${t('auth.synced')}</div>
+        </div>
+        <button class="btn ghost small" id="signOut" type="button">${t('auth.signout')}</button>
+      </section>` : ''}
       <section class="card pad">
         <h3>${t('settings.language')}</h3>
         <div class="seg tabs2">
@@ -849,10 +1081,36 @@
         <div class="seg tabs3">
           ${['auto', 'light', 'dark'].map(th => `<button class="seg-btn ${state.theme === th ? 'on' : ''}" data-theme-opt="${th}" type="button">${t('settings.theme' + th[0].toUpperCase() + th.slice(1))}</button>`).join('')}
         </div>
+        <h3>${t('settings.weightUnit')}</h3>
+        <div class="seg tabs2">
+          <button class="seg-btn ${wUnit() === 'kg' ? 'on' : ''}" data-wunit="kg" type="button">${t('settings.unitKg')}</button>
+          <button class="seg-btn ${wUnit() === 'g' ? 'on' : ''}" data-wunit="g" type="button">${t('settings.unitG')}</button>
+        </div>
+      </section>
+      <section class="card pad">
+        <h3>${t('settings.seasons')}</h3>
+        <p class="muted small">${t('settings.seasonsHint')}</p>
+        <div class="season-grid">
+          ${SEASONS.map(k => `
+            <label class="f compact"><span>${t('season.' + k)}</span>
+              <select data-season="${k}">${MONTHS_LONG[state.lang].map((m, i) => `<option value="${i + 1}" ${seasonStarts()[k] === i + 1 ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
+            </label>
+            <span class="season-range" data-range="${k}">${esc(seasonRange(k))}</span>`).join('')}
+        </div>
+        <p class="err" id="seasonErr" hidden>${t('settings.seasonsErr')}</p>
+        <h3>${t('settings.campaign')}</h3>
+        <p class="muted small">${t('settings.campaignHint')}</p>
+        <div class="season-grid">
+          <label class="f compact"><span>${t('settings.campaignStart')}</span>
+            <select id="campaignStart">${MONTHS_LONG[state.lang].map((m, i) => `<option value="${i + 1}" ${campaignStart() === i + 1 ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
+          </label>
+          <span class="season-range">${esc(campaignRange())}</span>
+        </div>
+        <button class="btn ghost small" id="resetSeasons" type="button">${t('settings.resetSeasons')}</button>
       </section>
       <section class="card pad">
         <h3>${t('settings.data')}</h3>
-        <p class="muted small">${t('settings.dataInfo')}</p>
+        <p class="muted small">${t(mode === 'cloud' ? 'settings.dataInfoCloud' : 'settings.dataInfo')}</p>
         <p class="small">${t('settings.stats', { r: fmtInt(nRecs), l: fmtInt(state.locations.length), s: fmtInt(state.species.length) })}</p>
         <div class="stack">
           <button class="btn ghost block" id="expJson" type="button">${t('settings.exportJson')}</button>
@@ -877,6 +1135,21 @@
       </section>`;
     $$('[data-lang]', v).forEach(b => b.onclick = () => { state.lang = b.dataset.lang; save(); render(); });
     $$('[data-theme-opt]', v).forEach(b => b.onclick = () => { state.theme = b.dataset.themeOpt; save(); render(); });
+    $$('[data-wunit]', v).forEach(b => b.onclick = () => { state.weightUnit = b.dataset.wunit; save(); render(); });
+    $$('[data-season]', v).forEach(sel => sel.onchange = () => {
+      const next = { ...seasonStarts() };
+      $$('[data-season]', v).forEach(s => { next[s.dataset.season] = +s.value; });
+      const ok = validSeasonStarts(next);
+      $('#seasonErr', v).hidden = ok;
+      if (!ok) return;
+      state.seasonStarts = next;
+      save();
+      SEASONS.forEach(k => { $(`[data-range="${k}"]`, v).textContent = seasonRange(k); });
+      toast(t('common.saved'));
+    });
+    $('#campaignStart', v).onchange = e => { state.campaignStart = +e.target.value; save(); render(); toast(t('common.saved')); };
+    $('#resetSeasons', v).onclick = () => { state.seasonStarts = { ...DEFAULT_SEASON_STARTS }; state.campaignStart = 9; save(); render(); };
+    if (mode === 'cloud') $('#signOut', v).onclick = () => cloud.signOut();
     $('#expJson', v).onclick = exportJSON;
     $('#expCsv', v).onclick = exportCSV;
     $('#imp', v).onclick = () => $('#impFile', v).click();
@@ -885,7 +1158,7 @@
     else $('#demoAdd', v).onclick = () => { loadDemo(); toast(t('settings.demoLoaded')); render(); };
     $('#wipe', v).onclick = () => {
       if (!confirmBox(t('settings.wipeConfirm'))) return;
-      const keep = { lang: state.lang, theme: state.theme };
+      const keep = { lang: state.lang, theme: state.theme, weightUnit: state.weightUnit };
       state = { ...defaultState(), ...keep, tab: 'settings' };
       save(); render();
     };
@@ -896,6 +1169,287 @@
       deferredInstall = null;
       render();
     };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Wikipedia: foto y descripción de cada especie                        */
+  /* ------------------------------------------------------------------ */
+  const WIKI_KEY = STORE_KEY + '.wiki';
+  let wikiCache = readLocal(WIKI_KEY) || {};
+  const wikiPending = {};
+  const wikiTitle = sp => ((SPECIES_INFO[sp.id] || {}).wiki || sp.sci || '').trim();
+
+  function wikiSummary(sp) {
+    const title = wikiTitle(sp);
+    if (!title) return Promise.resolve(null);
+    const lang = state.lang;
+    const key = lang + ':' + title;
+    if (wikiCache[key] !== undefined) return Promise.resolve(wikiCache[key]);
+    if (wikiPending[key]) return wikiPending[key];
+    const order = lang === 'ca' ? ['ca', 'es', 'en'] : ['es', 'ca', 'en'];
+    wikiPending[key] = (async () => {
+      let res = null;
+      for (const l of order) {
+        let j;
+        try {
+          const r = await fetch(`https://${l}.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/ /g, '_'))}`);
+          if (r.status === 404) continue;
+          if (!r.ok) return null;          // error temporal: no se guarda
+          j = await r.json();
+        } catch (e) { return null; }       // sin conexión: no se guarda
+        if (j.type === 'disambiguation') continue;
+        const thumb = j.thumbnail && j.thumbnail.source;
+        if (!res) {
+          res = { lang: l, extract: j.extract || '', url: j.content_urls && j.content_urls.desktop ? j.content_urls.desktop.page : '', thumb: thumb || '' };
+        } else if (!res.thumb && thumb) {
+          res.thumb = thumb;
+        }
+        if (res.thumb && res.extract) break;
+      }
+      wikiCache[key] = res;
+      try { localStorage.setItem(WIKI_KEY, JSON.stringify(wikiCache)); } catch (e) { /* lleno */ }
+      return res;
+    })().finally(() => { delete wikiPending[key]; });
+    return wikiPending[key];
+  }
+  const bigImg = url => url.replace(/\/(\d+)px-/, '/500px-'); // mides estàndard de Wikimedia
+
+  // Miniaturas con carga diferida: <span class="thumb" data-thumb="<speciesId>">
+  let thumbObserver = null;
+  function loadThumbs(root) {
+    const els = $$('[data-thumb]', root);
+    if (!els.length) return;
+    const load = el => {
+      const sp = speciesById(el.dataset.thumb);
+      if (!sp) return;
+      wikiSummary(sp).then(w => {
+        if (w && w.thumb) { el.style.backgroundImage = `url("${w.thumb}")`; el.classList.add('has-img'); }
+      });
+    };
+    if (!('IntersectionObserver' in window)) { els.forEach(load); return; }
+    if (thumbObserver) thumbObserver.disconnect();
+    thumbObserver = new IntersectionObserver(entries => entries.forEach(en => {
+      if (en.isIntersecting) { thumbObserver.unobserve(en.target); load(en.target); }
+    }), { rootMargin: '200px' });
+    els.forEach(el => thumbObserver.observe(el));
+  }
+  const thumbHTML = (sp, cls = '') => `<span class="thumb ${cls}" data-thumb="${esc(sp.id)}" aria-hidden="true"><span class="ed-dot ed-${esc(sp.ed || 'unk')}"></span></span>`;
+
+  function monthsHTML(months) {
+    if (!months || !months.length) return '';
+    return `<div class="months">${MONTHS[state.lang].map((m, i) =>
+      `<span class="${months.includes(i + 1) ? 'on' : ''}">${esc(m.slice(0, 3))}</span>`).join('')}</div>`;
+  }
+
+  /* ---------- Ficha de especie ---------- */
+  function openSpeciesDetail(id) {
+    const s = speciesById(id);
+    if (!s) return;
+    const info = SPECIES_INFO[id] || {};
+    const other = state.lang === 'ca' ? 'es' : 'ca';
+    const recs = flatRecords().filter(r => r.speciesId === id);
+    const units = recs.reduce((a, r) => a + r.count, 0);
+    const kg = recs.reduce((a, r) => a + r.weight, 0);
+    const outs = new Set(recs.map(r => r.outingId)).size;
+    const byLoc = new Map();
+    recs.forEach(r => byLoc.set(r.locationId, (byLoc.get(r.locationId) || 0) + r.count + r.weight));
+    const best = [...byLoc.entries()].sort((a, b) => b[1] - a[1])[0];
+    const bestLoc = best && locationById(best[0]);
+
+    const body = `
+      <div class="sp-hero" id="spHero"><span class="sp-ph" aria-hidden="true"></span></div>
+      <p class="sp-sub">${s.sci ? `<i>${esc(s.sci)}</i>` : ''}${s[other] && s[other] !== spName(s) ? ` · ${esc(s[other])}` : ''}</p>
+      <p class="sp-ed"><span class="ed-dot ed-${esc(s.ed)}"></span> ${t('ed.' + s.ed)}</p>
+      ${info.months && info.months.length ? `<h4>${t('sp.season')}</h4>${monthsHTML(info.months)}` : ''}
+      ${info.warn ? `<div class="warn"><b>⚠ ${t('sp.warning')}</b><p>${t('warn.' + info.warn)}</p></div>` : ''}
+      ${wikiTitle(s) ? `<h4>${t('sp.description')}</h4><p id="spDesc" class="muted">${t('sp.loading')}</p><p class="small" id="spSrc" hidden></p>` : ''}
+      <h4>${t('sp.yours')}</h4>
+      <p>${recs.length ? t('sp.yoursText', { n: fmtInt(units), kg: fmtW(kg), o: fmtInt(outs) }) : `<span class="muted">${t('sp.noneYet')}</span>`}</p>
+      ${bestLoc ? `<p class="muted small">${t('sp.bestSpot', { l: esc(bestLoc.name) })}</p>` : ''}`;
+    const foot = `
+      <button type="button" class="btn ghost" id="spEdit">${t('common.edit')}</button>
+      <span class="spacer"></span>
+      <button type="button" class="btn primary" data-close>${t('common.close')}</button>`;
+    const dlg = openSheet(spName(s), body, foot);
+    $('#spEdit', dlg).onclick = () => { dlg.close(); openSpecies(id); };
+    wikiSummary(s).then(w => {
+      if (!dlg.open) return;
+      const desc = $('#spDesc', dlg), src = $('#spSrc', dlg);
+      if (w && w.thumb) {
+        const img = new Image();
+        img.alt = spName(s);
+        img.onload = () => { const h = $('#spHero', dlg); if (h) { h.innerHTML = ''; h.appendChild(img); h.classList.add('has-img'); } };
+        img.onerror = () => { if (img.src !== w.thumb) img.src = w.thumb; };
+        img.src = bigImg(w.thumb);
+      }
+      if (!desc) return;
+      if (w && w.extract) {
+        desc.textContent = w.extract;
+        desc.classList.remove('muted');
+        if (w.url) { src.innerHTML = `<a href="${esc(w.url)}" target="_blank" rel="noopener">${t('sp.readMore')} ↗</a> · <span class="muted">${t('sp.source')}</span>`; src.hidden = false; }
+      } else {
+        desc.textContent = t('sp.noInfo');
+      }
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Vista: Al Plat (propiedades y recetas de los bolets seleccionados)   */
+  /* ------------------------------------------------------------------ */
+  function plateSelection() {
+    const ids = Array.isArray(state.plateSel)
+      ? state.plateSel
+      : [...new Set(flatRecords().map(r => r.speciesId))]; // por defecto: los que he recogido
+    return ids.map(speciesById).filter(Boolean)
+      .sort((a, b) => spName(a).localeCompare(spName(b), locale()));
+  }
+  const recipesFor = id => RECIPES.filter(r => r.species.includes(id));
+  const tagList = (prefix, arr) => (arr || []).map(k => `<span class="tag soft">${t(prefix + k)}</span>`).join('');
+
+  function renderPlate(v) {
+    const sub = state.plateTab === 'recipes' ? 'recipes' : 'props';
+    const sel = plateSelection();
+    let html = `
+      <div class="seg tabs2">
+        <button class="seg-btn ${sub === 'props' ? 'on' : ''}" data-pt="props" type="button">${t('plate.props')}</button>
+        <button class="seg-btn ${sub === 'recipes' ? 'on' : ''}" data-pt="recipes" type="button">${t('plate.recipes')}</button>
+      </div>
+      <button class="sel-bar" id="pickSp" type="button">
+        <span class="sel-icons">${sel.slice(0, 4).map(s => thumbHTML(s, 'xs')).join('')}</span>
+        <span class="grow">${sel.length ? t(sel.length === 1 ? 'plate.selected1' : 'plate.selected', { n: sel.length }) : t('plate.noneSelected')}</span>
+        <span class="sel-edit">${t('plate.choose')}</span>
+      </button>`;
+
+    if (!sel.length) {
+      html += `<section class="empty"><p>${t('plate.empty')}</p>
+        <button class="btn primary" id="pickSp2" type="button">${t('plate.choose')}</button></section>`;
+    } else if (sub === 'props') {
+      html += `
+        <details class="card pad nutri">
+          <summary><b>${t('nutri.title')}</b> <span class="muted small">${t('nutri.per100')}</span></summary>
+          <table class="data-table nutri-table">
+            ${['energy', 'water', 'protein', 'carbs', 'fiber', 'fat'].map(k => `<tr><th>${t('nutri.' + k)}</th><td>${t('nutri.' + k + 'V')}</td></tr>`).join('')}
+          </table>
+          <p class="small">${t('nutri.micro')}</p>
+          <p class="muted small">${t('nutri.note')}</p>
+        </details>`;
+      sel.forEach(s => {
+        const c = CULINARY[s.id];
+        const nRec = recipesFor(s.id).length;
+        html += `<article class="card pad plate-card">
+          <header class="plate-head" data-sp="${esc(s.id)}">
+            ${thumbHTML(s)}
+            <span class="grow"><span class="li-title">${esc(spName(s))}</span>
+              <span class="li-sub">${s.sci ? `<i>${esc(s.sci)}</i>` : ''}</span></span>
+            <span class="chev" aria-hidden="true">›</span>
+          </header>
+          ${c ? `
+            <dl class="props">
+              <dt>${t('plate.flavor')}</dt><dd>${tagList('tag.', c.flavor)}</dd>
+              <dt>${t('plate.texture')}</dt><dd>${tagList('tag.', c.texture)}</dd>
+              ${c.uses.length ? `<dt>${t('plate.uses')}</dt><dd>${tagList('use.', c.uses)}</dd>` : ''}
+              ${c.keep.length ? `<dt>${t('plate.keep')}</dt><dd>${tagList('keep.', c.keep)}</dd>` : ''}
+            </dl>
+            ${c.note ? `<p class="plate-note">💡 ${t('note.' + c.note)}</p>` : ''}
+            ${c.nut ? `<p class="plate-note">🥗 ${t('nut.' + c.nut)}</p>` : ''}
+          ` : `<p class="muted small">${t('plate.noInfo')}</p>`}
+          ${nRec ? `<button class="btn ghost small" data-goto-recipes type="button">${t(nRec === 1 ? 'plate.seeRecipes1' : 'plate.seeRecipes', { n: nRec })} →</button>` : ''}
+        </article>`;
+      });
+    } else {
+      sel.forEach(s => {
+        const rs = recipesFor(s.id);
+        html += `<section class="plate-group">
+          <h3 class="plate-gh" data-sp="${esc(s.id)}">${thumbHTML(s, 'sm')} ${esc(spName(s))} <span class="muted small">· ${rs.length}</span></h3>
+          ${rs.length ? rs.map(r => {
+            const R = r[state.lang] || r.es;
+            return `<button class="card recipe-card" data-recipe="${r.id}" type="button">
+              <span class="li-title">${esc(R.title)}</span>
+              <span class="li-sub">${esc(R.intro)}</span>
+              <span class="recipe-meta">⏱ ${t('recipe.time', { n: r.time })} · 🍽 ${t('recipe.serves', { n: r.serves })}</span>
+            </button>`;
+          }).join('') : `<p class="muted small">${t('plate.noRecipes')}</p>`}
+        </section>`;
+      });
+    }
+    v.innerHTML = html;
+    $$('[data-pt]', v).forEach(b => b.onclick = () => { state.plateTab = b.dataset.pt; save(); render(); });
+    $('#pickSp', v).onclick = openSpeciesPicker;
+    if ($('#pickSp2', v)) $('#pickSp2', v).onclick = openSpeciesPicker;
+    $$('[data-sp]', v).forEach(h => h.onclick = () => openSpeciesDetail(h.dataset.sp));
+    $$('[data-recipe]', v).forEach(b => b.onclick = () => openRecipe(b.dataset.recipe));
+    $$('[data-goto-recipes]', v).forEach(b => b.onclick = () => {
+      const id = b.closest('.plate-card').querySelector('[data-sp]').dataset.sp;
+      state.plateTab = 'recipes'; save(); render();
+      const target = $(`.plate-gh[data-sp="${CSS.escape(id)}"]`);
+      if (target) target.scrollIntoView({ block: 'start' });
+    });
+    loadThumbs(v);
+  }
+
+  /* ---------- Selector de bolets (solo se muestran los elegidos) ---------- */
+  function openSpeciesPicker() {
+    const chosen = new Set(plateSelection().map(s => s.id));
+    const collected = new Set(flatRecords().map(r => r.speciesId));
+    const list = sortedSpecies(true).filter(s => s.id !== 'other');
+    const body = `
+      <div class="row-inline">
+        <button type="button" class="btn small ghost" data-quick="mine">${t('plate.mine')}</button>
+        <button type="button" class="btn small ghost" data-quick="all">${t('plate.all')}</button>
+        <button type="button" class="btn small ghost" data-quick="none">${t('plate.none')}</button>
+      </div>
+      <input type="search" id="pkSearch" placeholder="${t('common.search')}" class="pk-search">
+      <ul class="list pick-list">
+        ${list.map(s => `<li data-q="${esc((s.es + ' ' + s.ca + ' ' + s.sci).toLowerCase())}">
+          <label class="pick-item">
+            <input type="checkbox" value="${esc(s.id)}" ${chosen.has(s.id) ? 'checked' : ''}>
+            ${thumbHTML(s, 'sm')}
+            <span class="li-main"><span class="li-title">${esc(spName(s))}</span>
+              <span class="li-sub">${s.sci ? `<i>${esc(s.sci)}</i>` : ''}${collected.has(s.id) ? ` · ${t('plate.collected')}` : ''}</span></span>
+          </label></li>`).join('')}
+      </ul>`;
+    const foot = `<span class="muted small" id="pkCount"></span><span class="spacer"></span>
+      <button type="button" class="btn ghost" data-close>${t('common.cancel')}</button>
+      <button type="submit" class="btn primary">${t('common.save')}</button>`;
+    const dlg = openSheet(t('plate.choose'), body, foot);
+    const boxes = $$('input[type=checkbox]', dlg);
+    const count = () => { $('#pkCount', dlg).textContent = t('plate.selected', { n: boxes.filter(b => b.checked).length }); };
+    boxes.forEach(b => b.onchange = count);
+    count();
+    $$('[data-quick]', dlg).forEach(b => b.onclick = () => {
+      const q = b.dataset.quick;
+      boxes.forEach(x => { x.checked = q === 'all' || (q === 'mine' && collected.has(x.value)); });
+      count();
+    });
+    $('#pkSearch', dlg).oninput = e => {
+      const q = e.target.value.trim().toLowerCase();
+      $$('.pick-list li', dlg).forEach(li => { li.hidden = q && !li.dataset.q.includes(q); });
+    };
+    $('form', dlg).addEventListener('submit', ev => {
+      ev.preventDefault();
+      state.plateSel = boxes.filter(b => b.checked).map(b => b.value);
+      save(); dlg.close(); render();
+    });
+    loadThumbs(dlg);
+  }
+
+  /* ---------- Receta ---------- */
+  function openRecipe(id) {
+    const r = RECIPES.find(x => x.id === id);
+    if (!r) return;
+    const R = r[state.lang] || r.es;
+    const body = `
+      <p class="muted">${esc(R.intro)}</p>
+      <p class="recipe-meta">⏱ ${t('recipe.time', { n: r.time })} · 🍽 ${t('recipe.serves', { n: r.serves })}</p>
+      <h4>${t('recipe.species')}</h4>
+      <div class="tags">${r.species.map(sid => { const s = speciesById(sid); return s ? `<button type="button" class="tag tag-btn" data-sp="${esc(sid)}">${esc(spName(s))}</button>` : ''; }).join('')}</div>
+      <h4>${t('recipe.ingredients')}</h4>
+      <ul class="ingredients">${R.ingredients.map(i => `<li>${esc(i)}</li>`).join('')}</ul>
+      <h4>${t('recipe.steps')}</h4>
+      <ol class="steps">${R.steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>
+      <p class="plate-note">💡 ${t('recipe.tip')}</p>`;
+    const dlg = openSheet(R.title, body, `<span class="spacer"></span><button type="button" class="btn primary" data-close>${t('common.close')}</button>`);
+    $$('[data-sp]', dlg).forEach(b => b.onclick = () => openSpeciesDetail(b.dataset.sp));
   }
 
   /* ------------------------------------------------------------------ */
@@ -919,14 +1473,14 @@
     const dec = v => String(v).replace('.', ',');
     const q = s => `"${String(s == null ? '' : s).replace(/"/g, '""')}"`;
     const head = state.lang === 'ca'
-      ? ['Data', 'Ubicació', 'Zona', 'Espècie', 'Nom científic', 'Unitats', 'Pes (kg)', 'Notes']
-      : ['Fecha', 'Ubicación', 'Zona', 'Especie', 'Nombre científico', 'Unidades', 'Peso (kg)', 'Notas'];
+      ? ['Data', 'Ubicació', 'Zona', 'Espècie', 'Nom científic', 'Unitats', 'Pes (' + wUnit() + ')', 'Notes']
+      : ['Fecha', 'Ubicación', 'Zona', 'Especie', 'Nombre científico', 'Unidades', 'Peso (' + wUnit() + ')', 'Notas'];
     const lines = [head.map(q).join(';')];
     state.outings.slice().sort((a, b) => a.date.localeCompare(b.date)).forEach(o => {
       const l = locationById(o.locationId);
       o.items.forEach(it => {
         const s = speciesById(it.speciesId);
-        lines.push([o.date, l ? l.name : '', l ? l.area : '', spName(s), s ? s.sci : '', it.count || 0, dec(it.weight || 0), o.notes].map(q).join(';'));
+        lines.push([o.date, l ? l.name : '', l ? l.area : '', spName(s), s ? s.sci : '', it.count || 0, dec(+((it.weight || 0) * wFactor()).toFixed(3)), o.notes].map(q).join(';'));
       });
     });
     download(`setas-bolets-${todayISO()}.csv`, '﻿' + lines.join('\r\n'), 'text/csv;charset=utf-8');
@@ -1014,17 +1568,49 @@
   $('#fab').onclick = () => openOuting(null);
   $('#langBtn').onclick = () => { state.lang = state.lang === 'es' ? 'ca' : 'es'; save(); render(); };
 
+  const ready = () => mode === 'local' || mode === 'cloud';
   let resizeT;
   let lastW = window.innerWidth;
   window.addEventListener('resize', () => {
     clearTimeout(resizeT);
     resizeT = setTimeout(() => {
-      if (state.tab === 'dashboard' && window.innerWidth !== lastW) { lastW = window.innerWidth; renderDashboard($('#view')); }
+      if (ready() && state.tab === 'dashboard' && window.innerWidth !== lastW) { lastW = window.innerWidth; renderDashboard($('#view')); }
     }, 200);
   });
   if (window.matchMedia) matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (state.theme === 'auto') render(); });
 
-  render();
+  /* API usada por js/cloud.js para arrancar la app en el modo adecuado */
+  let syncErrShown = false;
+  window.App = {
+    loading() { mode = 'loading'; render(); },
+    startLocal() {
+      mode = 'local';
+      state = normalize(readLocal(STORE_KEY) || {});
+      render();
+    },
+    showLogin(api) {
+      mode = 'login';
+      cloud = api;
+      user = null;
+      document.querySelectorAll('dialog').forEach(d => d.close());
+      render();
+    },
+    signedIn(u, api) {
+      user = u;
+      cloud = api;
+      mode = 'loading';
+      render();
+      api.subscribe(onCloudData);
+    },
+    fatal(msg) { mode = 'error'; fatalMsg = msg; render(); },
+    syncError(e) {
+      if (syncErrShown) return;
+      syncErrShown = true;
+      toast(t('auth.syncError') + (e && e.code ? ` (${e.code})` : ''));
+    }
+  };
+  state = defaultState();
+  render(); // pantalla de carga hasta que cloud.js decida el modo
 
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});

@@ -51,3 +51,50 @@ window.DEFAULT_WIDGETS = [
   { id: 'w-month',    type: 'line',  dim: 'month',    breakdown: '',        metric: 'weight' },
   { id: 'w-year',     type: 'bar',   dim: 'year',     breakdown: 'species', metric: 'units' }
 ];
+
+/*
+ * Información de cada especie · Informació de cada espècie
+ *   months  meses habituales de recolección en España (1 = enero)
+ *   warn    aviso de confusiones peligrosas (textos en i18n.js, clave 'warn.<warn>')
+ *   wiki    título del artículo de Wikipedia (si no coincide con el nombre científico)
+ * La foto y la descripción se obtienen de Wikipedia al abrir la ficha (y quedan guardadas para usar sin conexión).
+ */
+window.SPECIES_INFO = {
+  'boletus-edulis':             { months: [8, 9, 10, 11], warn: 'boletus' },
+  'boletus-aereus':             { months: [6, 7, 8, 9, 10], warn: 'boletus' },
+  'boletus-pinophilus':         { months: [5, 6, 9, 10, 11], warn: 'boletus' },
+  'boletus-reticulatus':        { months: [5, 6, 7, 8, 9], warn: 'boletus' },
+  'lactarius-deliciosus':       { months: [9, 10, 11, 12], warn: 'lactarius' },
+  'lactarius-sanguifluus':      { months: [9, 10, 11], warn: 'lactarius' },
+  'cantharellus-cibarius':      { months: [6, 7, 8, 9, 10, 11], warn: 'cantharellus' },
+  'craterellus-cornucopioides': { months: [9, 10, 11, 12] },
+  'craterellus-lutescens':      { months: [10, 11, 12, 1] },
+  'hydnum-repandum':            { months: [9, 10, 11, 12] },
+  'tricholoma-terreum':         { months: [10, 11, 12, 1], warn: 'tricholoma' },
+  'tricholoma-portentosum':     { months: [10, 11, 12, 1], warn: 'tricholoma' },
+  'hygrophorus-latitabundus':   { months: [10, 11, 12, 1] },
+  'hygrophorus-russula':        { months: [9, 10, 11] },
+  'hygrophorus-marzuolus':      { months: [2, 3, 4] },
+  'calocybe-gambosa':           { months: [3, 4, 5, 6], warn: 'calocybe' },
+  'marasmius-oreades':          { months: [4, 5, 6, 9, 10, 11], warn: 'marasmius' },
+  'pleurotus-eryngii':          { months: [3, 4, 5, 10, 11] },
+  'pleurotus-ostreatus':        { months: [10, 11, 12, 1, 2] },
+  'amanita-caesarea':           { months: [6, 7, 8, 9, 10], warn: 'caesarea' },
+  'amanita-ponderosa':          { months: [2, 3, 4], warn: 'amanitaWhite' },
+  'macrolepiota-procera':       { months: [8, 9, 10, 11], warn: 'lepiota' },
+  'morchella-esculenta':        { months: [3, 4, 5], warn: 'morchella' },
+  'russula-cyanoxantha':        { months: [6, 7, 8, 9, 10], warn: 'russula' },
+  'russula-virescens':          { months: [6, 7, 8, 9], warn: 'russula' },
+  'agaricus-campestris':        { months: [5, 6, 9, 10, 11], warn: 'agaricus' },
+  'lepista-nuda':               { months: [10, 11, 12], warn: 'lepista' },
+  'coprinus-comatus':           { months: [4, 5, 9, 10, 11] },
+  'suillus-granulatus':         { months: [5, 6, 9, 10, 11] },
+  'armillaria-mellea':          { months: [9, 10, 11, 12], warn: 'armillaria' },
+  'agrocybe-aegerita':          { months: [3, 4, 5, 9, 10, 11], wiki: 'Cyclocybe cylindracea' },
+  'fistulina-hepatica':         { months: [8, 9, 10] },
+  'ramaria-spp':                { months: [8, 9, 10, 11], warn: 'ramaria', wiki: 'Ramaria' },
+  'clitocybe-nebularis':        { months: [10, 11, 12], warn: 'nebularis' },
+  'tuber-melanosporum':         { months: [12, 1, 2, 3] },
+  'tuber-aestivum':             { months: [5, 6, 7, 8] },
+  'other':                      { months: [] }
+};

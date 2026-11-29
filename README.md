@@ -11,9 +11,15 @@ Aplicació per registrar els bolets collits (espècie, quantitat, data i ubicaci
   (por especie, ubicación, estación, mes, año). Se pueden añadir gráficos propios:
   columnas, barras, donut, circular o líneas, agrupando por especie, ubicación, zona, estación,
   temporada (sep–ago), mes, año o comestibilidad, con desglose opcional (barras apiladas).
+- **Ficha de cada especie** con foto y descripción de Wikipedia, meses de temporada y avisos de confusiones peligrosas.
+- **Al Plat**: propiedades culinarias y nutricionales, y recetas por tipo de seta, mostrando solo las setas seleccionadas
+  (por defecto, las que has recogido).
+- **Ajustes**: unidad de peso (kg o g), meses de cada estación del año y mes de inicio de la temporada micológica.
+- **Cuentas de usuario** (opcional, con Firebase): cada usuario tiene sus datos en la nube, sincronizados entre
+  el móvil y el portátil y disponibles sin conexión. Ver [FIREBASE.md](FIREBASE.md).
 - **Copias de seguridad**: exportar/importar JSON y exportar CSV para Excel.
 
-> Los datos se guardan en el navegador de cada dispositivo (localStorage). Para pasar datos entre
+> Sin Firebase configurado, los datos se guardan solo en el navegador de cada dispositivo. Para pasarlos entre
 > el móvil y el portátil usa *Ajustes → Exportar copia* e *Importar copia*.
 
 ## Probar en local
@@ -49,7 +55,12 @@ Si en el futuro quieres un `.apk` (p. ej. para Google Play), puedes generarlo de
 | `index.html` | Estructura de la app |
 | `css/styles.css` | Estilos (tema claro/oscuro, móvil y escritorio) |
 | `js/i18n.js` | Textos en castellano y catalán |
-| `js/data.js` | Especies predefinidas y gráficos predefinidos |
+| `js/data.js` | Especies predefinidas, temporada y avisos, gráficos predefinidos |
+| `js/culinary.js` | Propiedades culinarias y nutricionales |
+| `js/recipes.js` | Recetas (castellano y catalán) |
+| `js/cloud.js` | Cuentas y sincronización (Firebase) |
+| `js/firebase-config.js` | Configuración de Firebase (vacía = modo local) |
+| `firestore.rules` | Reglas de seguridad de Firestore |
 | `js/charts.js` | Gráficos SVG (sin librerías externas) |
 | `js/app.js` | Lógica: salidas, catálogo, panel, ajustes |
 | `sw.js` | Service worker (modo sin conexión). **Sube `CACHE` al publicar cambios.** |
