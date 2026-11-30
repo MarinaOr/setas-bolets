@@ -43,7 +43,7 @@
   let myViewers = [];      // con quién comparto mis datos
   let sharedWithMe = [];   // quién comparte sus datos conmigo
   let state; // se inicializa al arrancar (ver "Arranque")
-  const UI_FIELDS = ['tab', 'dash', 'recYear', 'catalogTab', 'showHidden', 'lastLocationId', 'plateTab', 'dashView', 'mapMetric'];
+  const UI_FIELDS = ['tab', 'dash', 'recYear', 'catalogTab', 'lastLocationId', 'plateTab', 'dashView', 'mapMetric'];
 
   function defaultState() {
     const saved = readLocal(STORE_KEY);
@@ -53,6 +53,7 @@
       lang,
       theme: (saved && saved.theme) || 'auto',
       weightUnit: 'kg',
+      geoSuggest: true,    // suggerir nom i zona de les ubicacions (OpenStreetMap)
       campaigns: defaultCampaigns(lang), // temporadas personalizadas
       plateSel: null,      // bolets seleccionats a "Al Plat" (null = els que he collit)
       plateTab: 'props',
@@ -66,8 +67,7 @@
       dashView: 'charts',  // 'charts' | 'map'
       mapMetric: 'weight',
       recYear: '',
-      catalogTab: 'species',
-      showHidden: false
+      catalogTab: 'species'
     };
   }
 
@@ -121,7 +121,7 @@
   }
   function toCloud(st) {
     return {
-      prefs: { lang: st.lang, theme: st.theme, weightUnit: st.weightUnit, widgets: st.widgets, campaigns: st.campaigns, plateSel: Array.isArray(st.plateSel) ? st.plateSel : null },
+      prefs: { lang: st.lang, theme: st.theme, weightUnit: st.weightUnit, widgets: st.widgets, campaigns: st.campaigns, geoSuggest: st.geoSuggest !== false, plateSel: Array.isArray(st.plateSel) ? st.plateSel : null },
       outings: st.outings,
       recipes: st.recipes || [],
       locations: st.locations,
@@ -137,6 +137,7 @@
       lang: p.lang || state.lang,
       theme: p.theme || state.theme,
       weightUnit: p.weightUnit || 'kg',
+      geoSuggest: p.geoSuggest !== false,
       campaigns: Array.isArray(p.campaigns) ? p.campaigns : defaultCampaigns(p.lang || state.lang),
       plateSel: Array.isArray(p.plateSel) ? p.plateSel : null,
       widgets: migrateWidgets(Array.isArray(p.widgets) ? p.widgets : DEFAULT_WIDGETS.map(w => ({ ...w }))),
@@ -227,10 +228,10 @@
     const flag = `${STORE_KEY}.imported.${user.uid}`;
     if (localStorage.getItem(flag)) return;
     const extra = localOnlyData();
-    if (extra && window.confirm(t('auth.importLocal', { n: extra.outings.length, m: extra.n }))) {
-      toast(t('settings.uploadLocalDone', { n: uploadLocalData() }));
-    }
     localStorage.setItem(flag, '1');
+    if (!extra) return;
+    confirmBox(t('auth.importLocal', { n: extra.outings.length, m: extra.n }), { title: t('auth.importLocalTitle'), ok: t('common.add'), cancel: t('common.notNow'), danger: false })
+      .then(yes => { if (yes) { toast(t('settings.uploadLocalDone', { n: uploadLocalData() })); render(); } });
   }
 
   /* ------------------------------------------------------------------ */
@@ -276,6 +277,10 @@
     return `${wd} ${d} ${MONTHS[state.lang][m - 1].toLowerCase()} ${y}`;
   }
   /* Estaciones del año (fijas, según el calendario) */
+  function fmtDateLong(iso) {   // «30 de novembre de 2026»
+    const { y, m, d } = parseDate(iso);
+    return new Intl.DateTimeFormat(locale(), { day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(y, m - 1, d));
+  }
   function seasonOf(m) {
     if (m >= 3 && m <= 5) return 'spring';
     if (m >= 6 && m <= 8) return 'summer';
@@ -740,7 +745,25 @@
     dlg.showModal();
     return dlg;
   }
-  function confirmBox(msg) { return window.confirm(msg); }
+  /*
+   * Finestra de confirmació pròpia (substitueix window.confirm). Retorna una promesa amb true/false.
+   * Per defecte és per eliminar: títol «Estàs segur que vols eliminar?» i botó «Elimina».
+   */
+  function confirmBox(msg, opts = {}) {
+    const title = opts.title || t('common.confirmDeleteTitle');
+    const ok = opts.ok || t('common.delete');
+    const danger = opts.danger !== false;
+    return new Promise(resolve => {
+      const dlg = openSheet(title, `<p class="confirm-msg">${esc(msg)}</p>`,
+        `<span class="spacer"></span>
+         <button type="button" class="btn ghost" data-close>${esc(opts.cancel || t('common.cancel'))}</button>
+         <button type="submit" class="btn ${danger ? 'danger-solid' : 'primary'}">${esc(ok)}</button>`);
+      dlg.classList.add('confirm');
+      let answered = false;
+      $('form', dlg).addEventListener('submit', ev => { ev.preventDefault(); answered = true; dlg.close(); resolve(true); });
+      dlg.addEventListener('close', () => { if (!answered) resolve(false); });
+    });
+  }
 
   /* ---------- Salida (nueva / editar) ---------- */
   function openOuting(id) {
@@ -768,8 +791,9 @@
       <label class="f"><span>${t('outing.date')}</span><input name="date" type="date" value="${o.date}" required></label>
       <div class="f">
         <span>${t('outing.location')}</span>
-        <div class="row-inline">
-          <select name="loc" class="grow">${locOptions()}</select>
+        <select name="loc">${locOptions()}</select>
+        <div class="row-inline loc-actions">
+          <button type="button" class="btn small ghost" id="hereBtn">${t('outing.here')}</button>
           <button type="button" class="btn small ghost" id="newLocBtn">${t('outing.newLocation')}</button>
         </div>
       </div>
@@ -786,9 +810,13 @@
     const form = $('form', dlg);
     const items = $('#items', dlg);
 
-    const wireRows = () => $$('.rm-row', items).forEach(b => b.onclick = () => {
-      if ($$('.item-row', items).length > 1) b.closest('.item-row').remove();
-      else $$('input,select', b.closest('.item-row')).forEach(i => (i.value = ''));
+    const wireRows = () => $$('.rm-row', items).forEach(b => b.onclick = async () => {
+      const row = b.closest('.item-row');
+      const sp = speciesById($('select', row).value);
+      const hasData = !!(sp || $('[name=weight]', row).value);
+      if (hasData && !(await confirmBox(t('outing.removeRowConfirm', { n: sp ? spName(sp) : t('outing.species').toLowerCase() })))) return;
+      if ($$('.item-row', items).length > 1) row.remove();
+      else $$('input,select', row).forEach(i => (i.value = ''));
     });
     wireRows();
     $('#addRow', dlg).onclick = () => {
@@ -796,13 +824,25 @@
       wireRows();
       $$('.item-row select', items).pop().focus();
     };
-    $('#newLocBtn', dlg).onclick = () => openLocation(null, loc => {
+    let createdLocation = null;   // ubicació creada des d'aquest formulari
+    const useLocation = loc => {
+      if (!state.outings.some(x => x.locationId === loc.id) && !existing) createdLocation = loc;
       o.locationId = loc.id;
       form.loc.innerHTML = locOptions();
       form.loc.value = loc.id;
-    });
-    if (existing) $('#del', dlg).onclick = () => {
-      if (!confirmBox(t('common.confirmDelete'))) return;
+    };
+    $('#newLocBtn', dlg).onclick = () => openLocation(null, useLocation);
+    $('#hereBtn', dlg).onclick = async () => {
+      toast(t('location.gpsWait'));
+      let p;
+      try { p = await getPosition(); } catch (e) { toast(gpsErrText(e)); return; }
+      const near = nearestLocation(p.lat, p.lng, NEAR_M);
+      if (near) { useLocation(near.loc); toast(t('location.nearbySelected', { n: near.loc.name, d: Math.round(near.d) })); return; }
+      openLocation(null, useLocation, { lat: p.lat.toFixed(5), lng: p.lng.toFixed(5) });
+    };
+    if (existing) $('#del', dlg).onclick = async () => {
+      const loc = locationById(o.locationId);
+      if (!(await confirmBox(t('outing.deleteConfirm', { d: fmtDateLong(o.date), l: loc ? loc.name : noLocLabel() })))) return;
       state.outings = state.outings.filter(x => x.id !== o.id);
       save(); dlg.close(); toast(t('common.deleted')); render();
     };
@@ -811,13 +851,21 @@
       const err = $('#err', dlg);
       const date = form.date.value;
       const loc = form.loc.value;
-      const rows = $$('.item-row', items).map(r => ({
+      const all = $$('.item-row', items).map(r => ({
         speciesId: $('select', r).value,
         weight: $('[name=weight]', r).value === '' ? 0 : Math.max(0, +(+$('[name=weight]', r).value / wFactor()).toFixed(4))
-      })).filter(r => r.speciesId && r.weight > 0);
+      }));
+      const rows = all.filter(r => r.speciesId && r.weight > 0);
       const fail = m => { err.textContent = m; err.hidden = false; };
+      const noMushrooms = !all.some(r => r.speciesId || r.weight > 0);
+      // Ubicació nova sense cap bolet: es queda la ubicació al catàleg i no es crea la sortida
+      if (!existing && noMushrooms && createdLocation && loc === createdLocation.id) {
+        dlg.close(); toast(t('outing.locSavedNoOuting', { n: createdLocation.name })); render();
+        return;
+      }
       if (!date) return fail(t('outing.errDate'));
       if (!loc) return fail(t('outing.errLocation'));
+      if (all.some(r => r.speciesId && !(r.weight > 0))) return fail(t('outing.errWeight'));
       if (!rows.length) return fail(t('outing.errRows'));
       const rec = { id: o.id, date, locationId: loc, notes: form.notes.value.trim(), items: rows };
       const idx = state.outings.findIndex(x => x.id === o.id);
@@ -827,23 +875,82 @@
     });
   }
 
+  /* ---------- Catálogo: elegir qué especies se muestran ---------- */
+  function openCatalogSpeciesPicker() {
+    const collected = new Set(flatRecords().map(r => r.speciesId));
+    const byName = (a, b) => spName(a).localeCompare(spName(b), locale());
+    const mine = state.species.filter(s => collected.has(s.id)).sort(byName);
+    const others = state.species.filter(s => !collected.has(s.id)).sort(byName);
+    const item = s => `<li data-q="${esc((s.es + ' ' + s.ca + ' ' + s.sci).toLowerCase())}"><label class="pick-item">
+        <input type="checkbox" value="${esc(s.id)}" ${s.hidden ? '' : 'checked'}>
+        ${thumbHTML(s, 'sm')}
+        <span class="li-main"><span class="li-title">${esc(spName(s))}</span>
+          <span class="li-sub">${s.sci ? `<i>${esc(s.sci)}</i>` : ''}</span></span>
+      </label></li>`;
+    const body = `
+      <p class="muted small">${t('catalog.pickHint')}</p>
+      <div class="row-inline">
+        <button type="button" class="btn small ghost" data-quick="mine">${t('catalog.quickMine')}</button>
+        <button type="button" class="btn small ghost" data-quick="all">${t('catalog.quickAll')}</button>
+        <button type="button" class="btn small ghost" data-quick="none">${t('catalog.quickNone')}</button>
+      </div>
+      <input type="search" id="cpSearch" placeholder="${t('common.search')}" class="pk-search">
+      ${mine.length ? `<h4 class="pick-group">${t('catalog.groupMine')}</h4><ul class="list pick-list">${mine.map(item).join('')}</ul>` : ''}
+      <h4 class="pick-group">${mine.length ? t('catalog.groupOthers') : t('catalog.groupAll')}</h4>
+      <ul class="list pick-list">${others.map(item).join('')}</ul>`;
+    const foot = `<span class="muted small" id="cpCount"></span><span class="spacer"></span>
+      <button type="button" class="btn ghost" data-close>${t('common.cancel')}</button>
+      <button type="submit" class="btn primary">${t('common.save')}</button>`;
+    const dlg = openSheet(t('catalog.pickerTitle'), body, foot);
+    const boxes = $$('input[type=checkbox]', dlg);
+    const count = () => { $('#cpCount', dlg).textContent = `${boxes.filter(b => b.checked).length}/${boxes.length}`; };
+    boxes.forEach(b => b.onchange = count);
+    count();
+    $$('[data-quick]', dlg).forEach(b => b.onclick = () => {
+      const q = b.dataset.quick;
+      boxes.forEach(x => { x.checked = q === 'all' || (q === 'mine' && collected.has(x.value)); });
+      count();
+    });
+    $('#cpSearch', dlg).oninput = e => {
+      const q = e.target.value.trim().toLowerCase();
+      $$('.pick-list li', dlg).forEach(li => { li.hidden = q && !li.dataset.q.includes(q); });
+      $$('.pick-group', dlg).forEach(h => { const ul = h.nextElementSibling; h.hidden = !!q && ![...ul.children].some(li => !li.hidden); });
+    };
+    $('form', dlg).addEventListener('submit', ev => {
+      ev.preventDefault();
+      const on = new Set(boxes.filter(b => b.checked).map(b => b.value));
+      state.species = state.species.map(s => (s.hidden === !on.has(s.id) ? s : { ...s, hidden: !on.has(s.id) }));
+      save(); dlg.close(); toast(t('common.saved')); render();
+    });
+    loadThumbs(dlg);
+  }
+
   /* ---------- Ubicación ---------- */
-  function openLocation(id, onSaved) {
+  function openLocation(id, onSaved, prefill) {
     const existing = id ? locationById(id) : null;
-    const l = existing ? { ...existing } : { id: uid(), name: '', area: '', lat: '', lng: '' };
+    const l = existing ? { ...existing } : { id: uid(), name: '', area: '', lat: '', lng: '', ...(prefill || {}) };
     const used = existing && state.outings.some(o => o.locationId === id);
     const body = `
-      <label class="f"><span>${t('location.name')}</span><input name="name" value="${esc(l.name)}" placeholder="${t('location.namePh')}" required></label>
+      <label class="f"><span>${t('location.name')}</span><input name="name" value="${esc(l.name)}" placeholder="${t('location.namePh')}" required>
+        <small class="muted geo-note" id="geoNote" hidden></small></label>
       <label class="f"><span>${t('location.area')} <i class="muted">(${t('common.optional')})</i></span><input name="area" value="${esc(l.area || '')}" placeholder="${t('location.areaPh')}" list="areaList"></label>
       <datalist id="areaList">${Array.from(new Set(state.locations.map(x => x.area).filter(Boolean))).map(a => `<option value="${esc(a)}">`).join('')}</datalist>
       <div class="f"><span>${t('location.coords')} <i class="muted">(${t('common.optional')})</i></span>
+        <div class="map-search" role="search">
+          <input type="search" id="mapQ" placeholder="${t('location.searchPh')}" autocomplete="off" enterkeyhint="search">
+          <button type="button" class="btn small primary" id="mapGo">${t('location.search')}</button>
+        </div>
+        <ul class="list map-results" id="mapResults" hidden></ul>
+        <div id="locMap" class="mini-map" role="application" aria-label="${t('dash.viewMap')}"></div>
+        <small class="muted">${t('location.mapHint')}</small>
         <div class="row-inline">
           <input name="lat" type="number" step="any" inputmode="decimal" placeholder="Lat" value="${esc(l.lat)}">
           <input name="lng" type="number" step="any" inputmode="decimal" placeholder="Lng" value="${esc(l.lng)}">
         </div>
         <div class="row-inline">
-          <button type="button" class="btn small ghost" id="gps">${t('location.gps')}</button>
-          ${l.lat && l.lng ? `<a class="btn small ghost" target="_blank" rel="noopener" href="https://www.google.com/maps?q=${+l.lat},${+l.lng}">${t('location.openMap')}</a>` : ''}
+          <button type="button" class="btn small ghost" id="gps">📍 ${t('location.gps')}</button>
+          <button type="button" class="btn small ghost" id="clearCoords">${t('location.clearCoords')}</button>
+          <a class="btn small ghost" id="gmaps" target="_blank" rel="noopener" hidden>${t('location.openMap')}</a>
         </div>
       </div>
       <p class="err" id="err" hidden></p>`;
@@ -854,31 +961,261 @@
       <button type="submit" class="btn primary">${t('common.save')}</button>`;
     const dlg = openSheet(existing ? t('location.edit') : t('location.new'), body, foot);
     const form = $('form', dlg);
-    $('#gps', dlg).onclick = () => {
-      if (!navigator.geolocation) return toast(t('location.gpsErr'));
-      toast(t('location.gpsWait'));
-      navigator.geolocation.getCurrentPosition(
-        p => { form.lat.value = p.coords.latitude.toFixed(5); form.lng.value = p.coords.longitude.toFixed(5); },
-        () => toast(t('location.gpsErr')),
-        { enableHighAccuracy: true, timeout: 15000 }
-      );
+
+    // --- mapa sincronitzat amb les coordenades
+    let map = null, marker = null;
+    const getLL = () => {
+      const a = parseFloat(form.lat.value), b = parseFloat(form.lng.value);
+      return isFinite(a) && isFinite(b) && Math.abs(a) <= 90 && Math.abs(b) <= 180 ? [a, b] : null;
     };
-    if (existing) $('#del', dlg).onclick = () => {
-      if (used) return toast(t('location.inUse'));
-      if (!confirmBox(t('common.confirmDelete'))) return;
-      state.locations = state.locations.filter(x => x.id !== id);
-      save(); dlg.close(); toast(t('common.deleted')); render();
+    const updateLink = () => {
+      const ll = getLL(), a = $('#gmaps', dlg);
+      a.hidden = !ll;
+      if (ll) a.href = `https://www.google.com/maps?q=${ll[0]},${ll[1]}`;
+    };
+    const placeMarker = pan => {
+      if (!map) return;
+      const ll = getLL();
+      if (!ll) { if (marker) { marker.remove(); marker = null; } return; }
+      if (!marker) {
+        marker = window.L.marker(ll, { draggable: true, icon: pinIcon(), autoPan: true }).addTo(map);
+        marker.on('dragend', () => { const p = marker.getLatLng(); setPoint(p.lat, p.lng, false); });
+      } else marker.setLatLng(ll);
+      if (pan) map.setView(ll, Math.max(map.getZoom(), 14));
+    };
+    const setPoint = (lat, lng, pan) => {
+      form.lat.value = (+lat).toFixed(5);
+      form.lng.value = (+lng).toFixed(5);
+      placeMarker(pan);
+      updateLink();
+      suggestSoon();
+    };
+    // --- suggeriment automàtic de nom i zona
+    const auto = { name: '', area: '' };   // valors que hem omplert nosaltres
+    const canFill = f => !form[f].value.trim() || form[f].value === auto[f];
+    const fill = (f, v) => { if (v && canFill(f)) { form[f].value = v; auto[f] = v; } };
+    const note = (txt) => { const n = $('#geoNote', dlg); n.textContent = txt || ''; n.hidden = !txt; };
+    let geoT = null, geoSeq = 0;
+    const suggestSoon = () => {
+      clearTimeout(geoT);
+      geoT = setTimeout(async () => {
+        const ll = getLL();
+        if (!ll || !dlg.open || (!canFill('name') && !canFill('area'))) return;
+        const seq = ++geoSeq;
+        // sense connexió o sense permís: zona de la meva ubicació més propera (no s'envia res)
+        const near = nearestLocation(ll[0], ll[1], 15000);
+        if (near && near.loc.area) fill('area', near.loc.area);
+        if (state.geoSuggest === false) return;
+        note(t('location.suggesting'));
+        const sug = await suggestPlace(ll[0], ll[1]);
+        if (seq !== geoSeq || !dlg.open) return;
+        if (sug) {
+          fill('name', uniqueLocName(sug.name, l.id));
+          fill('area', sug.area);
+          note(sug.name || sug.area ? t('location.suggested') : '');
+        } else note('');
+      }, 700);
+    };
+    loadLeaflet().then(L => {
+      if (!dlg.open) return;
+      map = L.map($('#locMap', dlg));
+      addTiles(L, map);
+      const others = state.locations.filter(x => x.id !== l.id && hasCoords(x));
+      others.forEach(x => L.circleMarker([+x.lat, +x.lng], { radius: 6, color: '#ffffff', weight: 2, fillColor: '#898781', fillOpacity: 0.85 })
+        .addTo(map).bindTooltip(esc(x.name)));
+      const ll = getLL();
+      if (ll) map.setView(ll, 14);
+      else if (others.length) map.fitBounds(others.map(x => [+x.lat, +x.lng]), { padding: [24, 24], maxZoom: 12 });
+      else map.setView([41.7, 1.8], 7);
+      placeMarker(false);
+      map.on('click', e => setPoint(e.latlng.lat, e.latlng.lng, false));
+      setTimeout(() => map && map.invalidateSize(), 200);
+    }).catch(() => { const el = $('#locMap', dlg); el.classList.add('map-err'); el.innerHTML = `<p class="muted">${t('dash.mapLoadErr')}</p>`; });
+    dlg.addEventListener('close', () => { if (map) { map.remove(); map = null; } });
+    [form.lat, form.lng].forEach(i => i.addEventListener('input', () => { placeMarker(true); updateLink(); suggestSoon(); }));
+    $('#gps', dlg).onclick = async () => {
+      toast(t('location.gpsWait'));
+      try { const p = await getPosition(); setPoint(p.lat, p.lng, true); }
+      catch (e) { toast(gpsErrText(e)); }
+    };
+    $('#clearCoords', dlg).onclick = async () => {
+      if (!getLL() || !(await confirmBox(t('location.clearCoordsConfirm')))) return;
+      form.lat.value = ''; form.lng.value = ''; placeMarker(false); updateLink();
+    };
+    updateLink();
+    if (!existing && getLL()) suggestSoon();
+
+    // --- cercar un lloc pel nom (OpenStreetMap)
+    const q = $('#mapQ', dlg), results = $('#mapResults', dlg);
+    let qTouched = false;
+    const mirror = () => {   // el cercador s'omple amb el nom i la zona mentre no l'hagis tocat
+      if (qTouched) return;
+      q.value = [form.name.value.trim(), form.area.value.trim()].filter(Boolean).join(', ');
+    };
+    q.addEventListener('input', () => { qTouched = true; });
+    form.name.addEventListener('input', mirror);
+    form.area.addEventListener('input', mirror);
+    if (!getLL()) mirror();
+    const runSearch = async () => {
+      const text = q.value.trim();
+      if (!text) { q.focus(); return; }
+      results.hidden = false;
+      results.innerHTML = `<li class="muted small pad-li">${t('location.searching')}</li>`;
+      let list;
+      try { list = await searchPlaces(text, map); }
+      catch (e) { results.innerHTML = `<li class="muted small pad-li">${t('location.searchErr')}</li>`; return; }
+      if (!dlg.open) return;
+      if (!list.length) { results.innerHTML = `<li class="muted small pad-li">${t('location.noResults')}</li>`; return; }
+      results.innerHTML = list.map((r, i) => `<li><button type="button" class="list-item" data-res="${i}">
+          <span class="pin" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 21s-7-6.5-7-12a7 7 0 0 1 14 0c0 5.5-7 12-7 12z"/><circle cx="12" cy="9" r="2.5"/></svg></span>
+          <span class="li-main"><span class="li-title">${esc(r.name)}</span><span class="li-sub">${esc(r.sub)}</span></span>
+        </button></li>`).join('');
+      $$('[data-res]', results).forEach(b => b.onclick = () => {
+        const r = list[+b.dataset.res];
+        // nom i zona del lloc triat, només als camps buits o encara suggerits
+        if (canFill('name')) { form.name.value = uniqueLocName(r.name, l.id); auto.name = ''; }
+        if (r.area && canFill('area')) { form.area.value = r.area; auto.area = ''; }
+        clearTimeout(geoT); geoSeq++;          // no cal el suggeriment per coordenades
+        form.lat.value = (+r.lat).toFixed(5);
+        form.lng.value = (+r.lng).toFixed(5);
+        placeMarker(false);
+        if (map) map.setView([+r.lat, +r.lng], r.zoom);
+        updateLink();
+        note('');
+        results.hidden = true;
+      });
+    };
+    $('#mapGo', dlg).onclick = runSearch;
+    q.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); runSearch(); } });
+
+    if (existing) $('#del', dlg).onclick = async () => {
+      if (await deleteLocation(id)) dlg.close();
     };
     form.addEventListener('submit', ev => {
       ev.preventDefault();
       const name = form.name.value.trim();
       if (!name) { const e = $('#err', dlg); e.textContent = t('location.errName'); e.hidden = false; return; }
-      const rec = { id: l.id, name, area: form.area.value.trim(), lat: form.lat.value, lng: form.lng.value };
+      const ll = getLL();
+      const rec = { id: l.id, name, area: form.area.value.trim(), lat: ll ? form.lat.value : '', lng: ll ? form.lng.value : '' };
       const idx = state.locations.findIndex(x => x.id === l.id);
       if (idx >= 0) state.locations[idx] = rec; else state.locations.push(rec);
       save(); dlg.close(); toast(t('common.saved'));
       if (onSaved) onSaved(rec); else render();
     });
+  }
+
+  /* ---------- Nom i zona a partir de les coordenades (OpenStreetMap / Nominatim) ---------- */
+  // S'envia només una posició aproximada (3 decimals ≈ 100 m), com a màxim 1 consulta per segon, i es desa a la memòria.
+  const geoCache = new Map();
+  let geoLast = 0;
+  async function suggestPlace(lat, lng) {
+    const la = (+lat).toFixed(3), lo = (+lng).toFixed(3);
+    const key = `${state.lang}:${la},${lo}`;
+    if (geoCache.has(key)) return geoCache.get(key);
+    const waitMs = Math.max(0, geoLast + 1100 - Date.now());
+    if (waitMs) await new Promise(r => setTimeout(r, waitMs));
+    geoLast = Date.now();
+    try {
+      const q = new URLSearchParams({ format: 'jsonv2', lat: la, lon: lo, zoom: '14', addressdetails: '1', 'accept-language': state.lang });
+      const r = await fetch('https://nominatim.openstreetmap.org/reverse?' + q);
+      if (!r.ok) return null;
+      const j = await r.json();
+      const a = (j && j.address) || {};
+      // lloc més proper: primer els petits (mas, paratge, veïnat), després el poble
+      const small = a.isolated_dwelling || a.locality || a.hamlet || a.neighbourhood || a.quarter || '';
+      const town = a.village || a.town || a.city || a.municipality || '';
+      const res = {
+        name: small || (town ? t('location.nearPlace', { n: town }) : ''),
+        area: a.county || a.state_district || a.province || ''
+      };
+      geoCache.set(key, res);
+      return res;
+    } catch (e) { return null; }   // sense connexió
+  }
+  /* Cerca de llocs pel nom (Nominatim). Prioritza la zona que es veu al mapa i la península. */
+  async function searchPlaces(text, map) {
+    const waitMs = Math.max(0, geoLast + 1100 - Date.now());
+    if (waitMs) await new Promise(r => setTimeout(r, waitMs));
+    geoLast = Date.now();
+    const p = { format: 'jsonv2', q: text, limit: '8', addressdetails: '1', countrycodes: 'es,ad,fr,pt', 'accept-language': state.lang };
+    if (map) {
+      const b = map.getBounds().pad(2);
+      p.viewbox = [b.getWest(), b.getNorth(), b.getEast(), b.getSouth()].map(x => x.toFixed(3)).join(',');
+    }
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 15000);   // si triga massa, es mostra l'error
+    const r = await fetch('https://nominatim.openstreetmap.org/search?' + new URLSearchParams(p), { signal: ctrl.signal }).finally(() => clearTimeout(timer));
+    if (!r.ok) throw new Error('search');
+    const list = await r.json();
+    return list.map(x => {
+      const a = x.address || {};
+      const name = x.name || (x.display_name || '').split(',')[0];
+      const town = a.village || a.town || a.city || a.municipality || '';
+      const area = a.county || a.state_district || a.province || '';
+      const zoom = ['peak', 'hamlet', 'isolated_dwelling', 'locality', 'wood', 'forest', 'spring', 'saddle'].includes(x.type) ? 15
+        : ['village', 'town', 'suburb'].includes(x.type) ? 13 : 11;
+      return { name, area, lat: x.lat, lng: x.lon, zoom, sub: [x.type && t('place.' + x.type) !== 'place.' + x.type ? t('place.' + x.type) : '', town !== name ? town : '', area].filter(Boolean).join(' · ') };
+    });
+  }
+  function uniqueLocName(name, selfId) {
+    if (!name) return '';
+    const taken = new Set(state.locations.filter(x => x.id !== selfId).map(x => x.name.trim().toLowerCase()));
+    if (!taken.has(name.toLowerCase())) return name;
+    for (let i = 2; i < 100; i++) { const c = `${name} (${i})`; if (!taken.has(c.toLowerCase())) return c; }
+    return name;
+  }
+
+  /* Elimina una ubicació (amb confirmació). Les sortides que la feien servir queden sense ubicació. */
+  async function deleteLocation(id) {
+    const l = locationById(id);
+    if (!l) return false;
+    const n = state.outings.filter(o => o.locationId === id).length;
+    const msg = n ? t('location.deleteUsed', { n: l.name, c: n }) : t('location.deleteConfirm', { n: l.name });
+    if (!(await confirmBox(msg))) return false;
+    state.locations = state.locations.filter(x => x.id !== id);
+    if (n) state.outings = state.outings.map(o => (o.locationId === id ? { ...o, locationId: '' } : o));
+    if (state.dash.location === id) state.dash.location = '';
+    if (state.lastLocationId === id) state.lastLocationId = '';
+    save(); toast(t('common.deleted')); render();
+    return true;
+  }
+
+  /* ---------- GPS i proximitat ---------- */
+  function getPosition() {
+    return new Promise((resolve, reject) => {
+      if (!navigator.geolocation) { reject({ code: -1 }); return; }
+      navigator.geolocation.getCurrentPosition(
+        p => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }),
+        reject,
+        { enableHighAccuracy: true, timeout: 20000, maximumAge: 30000 }
+      );
+    });
+  }
+  const gpsErrText = e => t(e && e.code === 1 ? 'location.gpsDenied' : 'location.gpsErr');
+  function distanceM(lat1, lng1, lat2, lng2) {
+    const R = 6371000, rad = x => x * Math.PI / 180;
+    const dLat = rad(lat2 - lat1), dLng = rad(lng2 - lng1);
+    const a = Math.sin(dLat / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(a));
+  }
+  function nearestLocation(lat, lng, maxM) {
+    let best = null;
+    state.locations.filter(hasCoords).forEach(l => {
+      const d = distanceM(lat, lng, +l.lat, +l.lng);
+      if (d <= maxM && (!best || d < best.d)) best = { loc: l, d };
+    });
+    return best;
+  }
+  const NEAR_M = 300;   // a menys d'aquesta distància es considera la mateixa ubicació
+
+  /* Crea una ubicació on sóc ara (o proposa la que ja hi ha a prop) */
+  async function addLocationHere(onSaved) {
+    toast(t('location.gpsWait'));
+    let p;
+    try { p = await getPosition(); } catch (e) { toast(gpsErrText(e)); return; }
+    const near = nearestLocation(p.lat, p.lng, NEAR_M);
+    if (near) { toast(t('location.nearbyExists', { n: near.loc.name })); openLocation(near.loc.id, onSaved); return; }
+    openLocation(null, onSaved, { lat: p.lat.toFixed(5), lng: p.lng.toFixed(5) });
   }
 
   /* ---------- Especie ---------- */
@@ -904,8 +1241,8 @@
       <button type="submit" class="btn primary">${t('common.save')}</button>`;
     const dlg = openSheet(existing ? t('species.edit') : t('species.new'), body, foot);
     const form = $('form', dlg);
-    if (canDelete) $('#del', dlg).onclick = () => {
-      if (!confirmBox(t('common.confirmDelete'))) return;
+    if (canDelete) $('#del', dlg).onclick = async () => {
+      if (!(await confirmBox(t('species.deleteConfirm', { n: spName(s) })))) return;
       state.species = state.species.filter(x => x.id !== id);
       save(); dlg.close(); toast(t('common.deleted')); render();
     };
@@ -989,8 +1326,8 @@
     if (mapInstance) { mapInstance.remove(); mapInstance = null; }
     if (!viewing) $('#addChart', v).onclick = () => openWidget(null);
     if (!viewing) $('#addChartTop', v).onclick = () => openWidget(null);
-    if (!viewing) $('#resetCharts', v).onclick = () => {
-      if (!confirmBox(t('dash.resetConfirm'))) return;
+    if (!viewing) $('#resetCharts', v).onclick = async () => {
+      if (!(await confirmBox(t('dash.resetConfirm'), { title: t('common.confirmTitle'), ok: t('dash.resetOk') }))) return;
       state.widgets = DEFAULT_WIDGETS.map(w => ({ ...w }));
       save(); renderDashboard(v);
     };
@@ -1018,8 +1355,8 @@
       wrap.appendChild(card);
       $('[data-act=table]', card).onclick = () => { w.asTable = !w.asTable; save(); renderDashboard(v); };
       if (!viewing) $('[data-act=edit]', card).onclick = () => openWidget(w.id);
-      if (!viewing) $('[data-act=delete]', card).onclick = () => {
-        if (!confirmBox(t('dash.deleteChartConfirm', { n: widgetTitle(w) }))) return;
+      if (!viewing) $('[data-act=delete]', card).onclick = async () => {
+        if (!(await confirmBox(t('dash.deleteChartConfirm', { n: widgetTitle(w) })))) return;
         state.widgets = state.widgets.filter(x => x.id !== w.id);
         save(); toast(t('common.deleted')); renderDashboard(v);
       };
@@ -1090,8 +1427,8 @@
     if (existing) {
       $('#up', dlg).onclick = () => move(-1);
       $('#down', dlg).onclick = () => move(1);
-      $('#del', dlg).onclick = () => {
-        if (!confirmBox(t('common.confirmDelete'))) return;
+      $('#del', dlg).onclick = async () => {
+        if (!(await confirmBox(t('dash.deleteChartConfirm', { n: widgetTitle(w) })))) return;
         state.widgets = state.widgets.filter(x => x.id !== id);
         save(); dlg.close(); render();
       };
@@ -1110,6 +1447,7 @@
   /* Vista: catálogo                                                      */
   /* ------------------------------------------------------------------ */
   function renderCatalog(v) {
+    if (catalogMap) { catalogMap.remove(); catalogMap = null; }
     const tab = state.catalogTab;
     const recs = flatRecords();
     let html = `<div class="seg tabs2">
@@ -1120,16 +1458,17 @@
       const picked = new Map();
       recs.forEach(r => picked.set(r.speciesId, (picked.get(r.speciesId) || 0) + r.weight));
       const other = state.lang === 'ca' ? 'es' : 'ca';
+      const shown = sortedSpecies(false);
       html += `<div class="row-inline between">
         <input type="search" id="spSearch" placeholder="${t('common.search')}" class="grow">
-        <label class="check small"><input type="checkbox" id="showHidden" ${state.showHidden ? 'checked' : ''}> ${t('catalog.showHidden')}</label>
+        <button class="btn small ghost" id="pickCatSp" type="button">${t('catalog.chooseSpecies')} <span class="muted">(${shown.length}/${state.species.length})</span></button>
       </div>
       <ul class="list" id="spList">
-        ${sortedSpecies(state.showHidden).map(s => `
+        ${shown.map(s => `
           <li><button class="list-item" data-id="${s.id}" type="button" data-q="${esc((s.es + ' ' + s.ca + ' ' + s.sci).toLowerCase())}">
             ${thumbHTML(s)}
             <span class="li-main">
-              <span class="li-title">${esc(spName(s))}${s.hidden ? ` <span class="badge">${t('catalog.hidden')}</span>` : ''}${!s.builtin ? ` <span class="badge">${t('catalog.custom')}</span>` : ''}</span>
+              <span class="li-title">${esc(spName(s))}${!s.builtin ? ` <span class="badge">${t('catalog.custom')}</span>` : ''}</span>
               <span class="li-sub">${s.sci ? `<i>${esc(s.sci)}</i> · ` : ''}${esc(s[other] || '')}</span>
             </span>
             <span class="li-side">${picked.get(s.id) ? t('catalog.picked', { n: fmtW(picked.get(s.id)) }) : ''}</span>
@@ -1141,16 +1480,21 @@
       const counts = new Map();
       state.outings.forEach(o => counts.set(o.locationId, (counts.get(o.locationId) || 0) + 1));
       const locs = sortedLocations();
+      html += `<button class="btn primary block" id="addHere" type="button">${t('catalog.addHere')}</button>`;
+      if (locs.some(hasCoords)) html += `<div id="locsMap" class="map locs-map" role="region" aria-label="${t('catalog.locations')}"></div>`;
       html += locs.length ? `<ul class="list">${locs.map(l => `
-        <li><button class="list-item" data-loc="${l.id}" type="button">
+        <li class="row-del"><button class="list-item" data-loc="${l.id}" type="button">
           <span class="pin" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 21s-7-6.5-7-12a7 7 0 0 1 14 0c0 5.5-7 12-7 12z"/><circle cx="12" cy="9" r="2.5"/></svg></span>
           <span class="li-main">
             <span class="li-title">${esc(l.name)}</span>
             <span class="li-sub">${esc(l.area || '')}${l.lat && l.lng ? `${l.area ? ' · ' : ''}${(+l.lat).toFixed(3)}, ${(+l.lng).toFixed(3)}` : ''}</span>
           </span>
           <span class="li-side">${counts.get(l.id) ? t(counts.get(l.id) === 1 ? 'records.count1' : 'records.count', { n: counts.get(l.id) }) : ''}</span>
+        </button>
+        <button class="icon-btn del-x" data-delloc="${l.id}" type="button" aria-label="${t('common.delete')} ${esc(l.name)}" title="${t('common.delete')}">
+          <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
         </button></li>`).join('')}</ul>` : `<p class="muted">${t('catalog.noLocations')}</p>`;
-      html += `<button class="btn primary block" id="addLoc" type="button">${t('catalog.addLocation')}</button>
+      html += `<button class="btn ghost block" id="addLoc" type="button">${t('catalog.addLocation')}</button>
         <button class="btn ghost block" id="impLoc" type="button">⇪ ${t('catalog.importLocations')}</button>
         <input type="file" id="locFile" hidden>
         <p class="muted small">${t('catalog.importHint')}</p>`;
@@ -1161,14 +1505,17 @@
       $$('[data-id]', v).forEach(b => b.onclick = () => openSpeciesDetail(b.dataset.id));
       loadThumbs(v);
       $('#addSp', v).onclick = () => openSpecies(null);
-      $('#showHidden', v).onchange = e => { state.showHidden = e.target.checked; save(); render(); };
+      $('#pickCatSp', v).onclick = openCatalogSpeciesPicker;
       $('#spSearch', v).oninput = e => {
         const q = e.target.value.trim().toLowerCase();
         $$('#spList li', v).forEach(li => { li.hidden = q && !$('button', li).dataset.q.includes(q); });
       };
     } else {
       $$('[data-loc]', v).forEach(b => b.onclick = () => openLocation(b.dataset.loc));
+      $$('[data-delloc]', v).forEach(b => b.onclick = () => deleteLocation(b.dataset.delloc));
       $('#addLoc', v).onclick = () => openLocation(null);
+      $('#addHere', v).onclick = () => addLocationHere();
+      renderLocationsMap($('#locsMap', v));
       $('#impLoc', v).onclick = () => $('#locFile', v).click();
       $('#locFile', v).onchange = e => { importLocationsFile(e.target.files[0]); e.target.value = ''; };
     }
@@ -1219,6 +1566,9 @@
           <button class="seg-btn ${wUnit() === 'kg' ? 'on' : ''}" data-wunit="kg" type="button">${t('settings.unitKg')}</button>
           <button class="seg-btn ${wUnit() === 'g' ? 'on' : ''}" data-wunit="g" type="button">${t('settings.unitG')}</button>
         </div>
+        <h3>${t('settings.geoSuggestTitle')}</h3>
+        <label class="check wrap"><input type="checkbox" id="geoSuggest" ${state.geoSuggest !== false ? 'checked' : ''}> <span>${t('settings.geoSuggest')}</span></label>
+        <p class="muted small">${t('settings.geoSuggestHint')}</p>
       </section>
       <section class="card pad">
         <h3>${t('settings.campaigns')}</h3>
@@ -1255,7 +1605,13 @@
     $$('[data-lang]', v).forEach(b => b.onclick = () => { state.lang = b.dataset.lang; save(); render(); });
     $$('[data-theme-opt]', v).forEach(b => b.onclick = () => { state.theme = b.dataset.themeOpt; save(); render(); });
     $$('[data-wunit]', v).forEach(b => b.onclick = () => { state.weightUnit = b.dataset.wunit; save(); render(); });
-    const wireCampRows = () => $$('.camp-del', v).forEach(b => b.onclick = () => b.closest('.camp-row').remove());
+    $('#geoSuggest', v).onchange = e => { state.geoSuggest = e.target.checked; save(); toast(t('common.saved')); };
+    const wireCampRows = () => $$('.camp-del', v).forEach(b => b.onclick = async () => {
+      const row = b.closest('.camp-row');
+      const name = $('.camp-name', row).value.trim();
+      if (!(await confirmBox(t('settings.campDeleteConfirm', { n: name || '—' })))) return;
+      row.remove();
+    });
     wireCampRows();
     $('#addCamp', v).onclick = () => {
       const used = new Set();
@@ -1279,8 +1635,8 @@
       save(); render(); toast(t('common.saved'));
     };
     if (mode === 'cloud') {
-      $('#signOut', v).onclick = () => {
-        if (cloud.hasPending() && !confirmBox(t('sync.signoutPending'))) return;
+      $('#signOut', v).onclick = async () => {
+        if (cloud.hasPending() && !(await confirmBox(t('sync.signoutPending'), { title: t('common.confirmTitle'), ok: t('auth.signout') }))) return;
         cloud.signOut();
       };
       if ($('#uploadLocal', v)) $('#uploadLocal', v).onclick = () => { toast(t('settings.uploadLocalDone', { n: uploadLocalData() })); render(); };
@@ -1290,8 +1646,8 @@
     $('#expCsv', v).onclick = exportCSV;
     $('#imp', v).onclick = () => $('#impFile', v).click();
     $('#impFile', v).onchange = e => importJSON(e.target.files[0]);
-    $('#wipe', v).onclick = () => {
-      if (!confirmBox(t('settings.wipeConfirm'))) return;
+    $('#wipe', v).onclick = async () => {
+      if (!(await confirmBox(t('settings.wipeConfirm')))) return;
       const keep = { lang: state.lang, theme: state.theme, weightUnit: state.weightUnit };
       state = { ...defaultState(), ...keep, tab: 'settings' };
       save(); render();
@@ -1439,7 +1795,8 @@
   /* Recetas: predefinidas (es/ca) + propias del usuario (un solo idioma) */
   const allRecipes = () => RECIPES.concat((state.recipes || []).map(r => ({ ...r, custom: true })));
   const recipeText = r => (r.custom ? r : (r[state.lang] || r.es));
-  const recipesFor = id => allRecipes().filter(r => (r.species || []).includes(id));
+  // receptes d'un bolet concret: només les que el porten com a ingredient principal (no les de bolets variats)
+  const recipesFor = id => allRecipes().filter(r => !r.mixed && (r.species || []).includes(id));
   function recipeMeta(r, tag = 'span') {
     const parts = [];
     if (+r.time) parts.push(`⏱ ${t('recipe.time', { n: r.time })}`);
@@ -1500,20 +1857,29 @@
         </article>`;
       });
     } else {
+      const card = r => {
+        const R = recipeText(r);
+        return `<button class="card recipe-card" data-recipe="${esc(r.id)}" type="button">
+          <span class="li-title">${esc(R.title)}${r.custom ? ` <span class="badge">${t('recipe.custom')}</span>` : ''}</span>
+          ${R.intro ? `<span class="li-sub">${esc(R.intro)}</span>` : ''}
+          ${recipeMeta(r)}
+        </button>`;
+      };
       sel.forEach(s => {
         const rs = recipesFor(s.id);
         html += `<section class="plate-group">
           <h3 class="plate-gh" data-sp="${esc(s.id)}">${thumbHTML(s, 'sm')} ${esc(spName(s))} <span class="muted small">· ${rs.length}</span></h3>
-          ${rs.length ? rs.map(r => {
-            const R = recipeText(r);
-            return `<button class="card recipe-card" data-recipe="${esc(r.id)}" type="button">
-              <span class="li-title">${esc(R.title)}${r.custom ? ` <span class="badge">${t('recipe.custom')}</span>` : ''}</span>
-              ${R.intro ? `<span class="li-sub">${esc(R.intro)}</span>` : ''}
-              ${recipeMeta(r)}
-            </button>`;
-          }).join('') : `<p class="muted small">${t('plate.noRecipes')}</p>`}
+          ${rs.length ? rs.map(card).join('') : `<p class="muted small">${t('plate.noRecipes')}</p>`}
         </section>`;
       });
+      // receptes amb bolets variats: no són d'una espècie concreta
+      const mixed = allRecipes().filter(r => r.mixed);
+      if (mixed.length) {
+        html += `<section class="plate-group">
+          <h3 class="plate-gh mixed">🍄 ${t('plate.mixed')} <span class="muted small">· ${mixed.length}</span></h3>
+          ${mixed.map(card).join('')}
+        </section>`;
+      }
     }
     v.innerHTML = html;
     $$('[data-pt]', v).forEach(b => b.onclick = () => { state.plateTab = b.dataset.pt; save(); render(); });
@@ -1587,7 +1953,8 @@
       ${R.intro ? `<p class="muted">${esc(R.intro)}</p>` : ''}
       ${recipeMeta(r, 'p')}
       <h4>${t('recipe.species')}</h4>
-      <div class="tags">${r.species.map(sid => { const s = speciesById(sid); return s ? `<button type="button" class="tag tag-btn" data-sp="${esc(sid)}">${esc(spName(s))}</button>` : ''; }).join('')}</div>
+      ${r.mixed ? `<p class="small">${t('recipe.mixedHint')}</p>` : ''}
+      <div class="tags">${(r.mixed ? (r.suggested || []) : r.species).map(sid => { const s = speciesById(sid); return s ? `<button type="button" class="tag tag-btn" data-sp="${esc(sid)}">${esc(spName(s))}</button>` : ''; }).join('')}</div>
       ${ings.length ? `<h4>${t('recipe.ingredients')}</h4><ul class="ingredients">${ings.map(i => `<li>${esc(i)}</li>`).join('')}</ul>` : ''}
       ${steps.length ? `<h4>${t('recipe.steps')}</h4><ol class="steps">${steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
       <p class="plate-note">💡 ${t('recipe.tip')}</p>`;
@@ -1601,8 +1968,8 @@
     $$('[data-sp]', dlg).forEach(b => b.onclick = () => openSpeciesDetail(b.dataset.sp));
     if (r.custom) {
       $('#rEdit', dlg).onclick = () => { dlg.close(); openRecipeEditor(id); };
-      $('#rDel', dlg).onclick = () => {
-        if (!confirmBox(t('common.confirmDelete'))) return;
+      $('#rDel', dlg).onclick = async () => {
+        if (!(await confirmBox(t('recipe.deleteConfirm', { n: R.title })))) return;
         state.recipes = state.recipes.filter(x => x.id !== id);
         save(); dlg.close(); toast(t('common.deleted')); render();
       };
@@ -1720,6 +2087,36 @@
     });
     return leafletP;
   }
+  function addTiles(L, map) {
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 18,
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>'
+    }).addTo(map);
+  }
+  function pinIcon() {
+    return window.L.divIcon({
+      className: 'pin-icon',
+      html: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s-7-6.5-7-12a7 7 0 0 1 14 0c0 5.5-7 12-7 12z"/><circle cx="12" cy="10" r="2.6"/></svg>',
+      iconSize: [34, 34], iconAnchor: [17, 33], tooltipAnchor: [0, -28]
+    });
+  }
+  /* Catàleg: mapa amb totes les ubicacions; en tocar-ne una s'obre la fitxa */
+  let catalogMap = null;
+  function renderLocationsMap(el) {
+    if (!el) return;
+    loadLeaflet().then(L => {
+      if (!el.isConnected) return;
+      const map = catalogMap = L.map(el);
+      addTiles(L, map);
+      const pts = [];
+      state.locations.filter(hasCoords).forEach(l => {
+        const ll = [+l.lat, +l.lng];
+        pts.push(ll);
+        L.marker(ll, { icon: pinIcon() }).addTo(map).bindTooltip(esc(l.name)).on('click', () => openLocation(l.id));
+      });
+      if (pts.length === 1) map.setView(pts[0], 13); else map.fitBounds(pts, { padding: [30, 30], maxZoom: 13 });
+    }).catch(() => { el.classList.add('map-err'); el.innerHTML = `<p class="muted">${t('dash.mapLoadErr')}</p>`; });
+  }
   const hasCoords = l => l && l.lat !== '' && l.lng !== '' && l.lat != null && l.lng != null && isFinite(parseFloat(l.lat)) && isFinite(parseFloat(l.lng));
 
   function renderMapView(box, recs) {
@@ -1756,10 +2153,7 @@
     loadLeaflet().then(L => {
       if (!el.isConnected) return;
       const map = mapInstance = L.map(el);
-      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-        maxZoom: 18,
-        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>'
-      }).addTo(map);
+      addTiles(L, map);
       const max = Math.max(1e-9, ...withC.map(x => x.v));
       const color = palette()[0];
       const pts = [];
@@ -2052,7 +2446,7 @@
     };
     $$('[data-unshare]', v).forEach(b => b.onclick = async () => {
       const f = myViewers.find(x => x.uid === b.dataset.unshare);
-      if (!f || !confirmBox(t('share.unshareConfirm', { n: personName(f) }))) return;
+      if (!f || !(await confirmBox(t('share.unshareConfirm', { n: personName(f) }), { ok: t('share.unshareOk') }))) return;
       try { await cloud.removeViewer(f.uid); toast(t('share.removed', { n: personName(f) })); } catch (e) { toast(shareErr(e)); }
     });
     $$('[data-locacc]', v).forEach(c => c.onchange = async () => {
@@ -2103,11 +2497,11 @@
   function importJSON(file) {
     if (!file) return;
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       try {
         const d = JSON.parse(reader.result);
         if (!d || !Array.isArray(d.outings) || !Array.isArray(d.locations)) throw new Error('bad');
-        if (!confirmBox(t('settings.importConfirm'))) return;
+        if (!(await confirmBox(t('settings.importConfirm'), { title: t('common.confirmTitle'), ok: t('common.continue') }))) return;
         state = normalize({ ...state, species: d.species, locations: d.locations, outings: d.outings, widgets: d.widgets || state.widgets, recipes: d.recipes || state.recipes });
         save(); toast(t('settings.importOk')); render();
       } catch (e) { toast(t('settings.importErr')); }

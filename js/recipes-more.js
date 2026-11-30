@@ -32,7 +32,7 @@ window.RECIPES.push(
   },
   {
     id: 'escabetx-rovellons', time: 40, serves: 6,
-    species: ['lactarius-sanguifluus', 'lactarius-deliciosus', 'hygrophorus-russula'],
+    species: ['lactarius-sanguifluus', 'lactarius-deliciosus'],
     es: {
       title: 'Níscalos en escabeche',
       intro: 'Una forma tradicional de conservar los níscalos varias semanas en la nevera.',
@@ -88,7 +88,7 @@ window.RECIPES.push(
   },
   {
     id: 'fredolics-pernil', time: 20, serves: 4,
-    species: ['tricholoma-terreum', 'tricholoma-portentosum', 'hygrophorus-latitabundus'],
+    species: ['tricholoma-terreum'],
     es: {
       title: 'Negrillas salteadas con jamón',
       intro: 'Las negrillas son pequeñas y delicadas: un salteado rápido es la mejor forma de comerlas.',
@@ -300,7 +300,7 @@ window.RECIPES.push(
   },
   {
     id: 'crema-bolet-tinta', time: 30, serves: 4,
-    species: ['coprinus-comatus', 'agaricus-campestris'],
+    species: ['coprinus-comatus'],
     es: {
       title: 'Crema de barbudas',
       intro: 'Las barbudas deben cocinarse el mismo día que se recogen, cuando aún son blancas.',
@@ -326,7 +326,7 @@ window.RECIPES.push(
   },
   {
     id: 'bolets-soca-conserva', time: 40, serves: 6,
-    species: ['armillaria-mellea', 'pleurotus-ostreatus'],
+    species: ['armillaria-mellea'],
     es: {
       title: 'Setas de miel en conserva',
       intro: 'La seta de miel es tóxica cruda o poco hecha: hay que escaldarla y desechar el agua.',
@@ -378,7 +378,8 @@ window.RECIPES.push(
   },
   {
     id: 'fideus-bolets', time: 40, serves: 4,
-    species: ['lactarius-sanguifluus', 'craterellus-lutescens', 'tricholoma-terreum', 'hydnum-repandum', 'marasmius-oreades', 'agrocybe-aegerita'],
+    mixed: true, species: [],
+    suggested: ['lactarius-sanguifluus', 'craterellus-lutescens', 'tricholoma-terreum', 'hydnum-repandum', 'marasmius-oreades', 'agrocybe-aegerita'],
     es: {
       title: 'Fideos a la cazuela con setas',
       intro: 'Plato catalán de cazuela: fideos tostados que se cuecen con el caldo y las setas.',
@@ -406,7 +407,7 @@ window.RECIPES.push(
   },
   {
     id: 'marcots-patates', time: 35, serves: 4,
-    species: ['hygrophorus-marzuolus', 'calocybe-gambosa'],
+    species: ['hygrophorus-marzuolus'],
     es: {
       title: 'Setas de marzo con patatas a lo pobre',
       intro: 'Para las primeras setas del año, recogidas a menudo junto a la nieve.',

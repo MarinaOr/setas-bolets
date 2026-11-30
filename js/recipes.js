@@ -86,7 +86,8 @@ window.RECIPES = [
   },
   {
     id: 'arros-bolets', time: 45, serves: 4,
-    species: ['boletus-edulis', 'cantharellus-cibarius', 'lactarius-sanguifluus', 'lactarius-deliciosus', 'craterellus-cornucopioides', 'hydnum-repandum'],
+    mixed: true, species: [],
+    suggested: ['boletus-edulis', 'cantharellus-cibarius', 'lactarius-sanguifluus', 'lactarius-deliciosus', 'craterellus-cornucopioides', 'hydnum-repandum'],
     es: {
       title: 'Arroz de setas',
       intro: 'Arroz meloso que admite cualquier mezcla de setas de temporada.',
@@ -114,7 +115,7 @@ window.RECIPES = [
   },
   {
     id: 'fricando', time: 120, serves: 4,
-    species: ['calocybe-gambosa', 'marasmius-oreades'],
+    species: ['calocybe-gambosa'],
     es: {
       title: 'Fricandó con perrechicos',
       intro: 'Guiso tradicional catalán de ternera con setas de primavera.',
@@ -142,7 +143,7 @@ window.RECIPES = [
   },
   {
     id: 'llenegues-botifarra', time: 30, serves: 4,
-    species: ['hygrophorus-latitabundus', 'hygrophorus-russula'],
+    species: ['hygrophorus-latitabundus'],
     es: {
       title: 'Llanegas con butifarra',
       intro: 'Plato de montaña de otoño e invierno.',
@@ -168,7 +169,7 @@ window.RECIPES = [
   },
   {
     id: 'pasta-trompetes', time: 25, serves: 4,
-    species: ['craterellus-cornucopioides', 'craterellus-lutescens', 'cantharellus-cibarius'],
+    species: ['craterellus-cornucopioides'],
     es: {
       title: 'Pasta con trompetas de los muertos',
       intro: 'Las trompetas aportan un aroma intenso, ideal con nata o mantequilla.',
@@ -196,7 +197,8 @@ window.RECIPES = [
   },
   {
     id: 'crema-bolets', time: 35, serves: 4,
-    species: ['craterellus-lutescens', 'cantharellus-cibarius', 'hydnum-repandum', 'boletus-edulis', 'agaricus-campestris'],
+    mixed: true, species: [],
+    suggested: ['craterellus-lutescens', 'cantharellus-cibarius', 'hydnum-repandum', 'boletus-edulis', 'agaricus-campestris'],
     es: {
       title: 'Crema de setas',
       intro: 'Buena manera de aprovechar setas variadas o algo rotas.',
@@ -224,7 +226,7 @@ window.RECIPES = [
   },
   {
     id: 'girgoles-planxa', time: 15, serves: 2,
-    species: ['pleurotus-eryngii', 'pleurotus-ostreatus', 'agrocybe-aegerita'],
+    species: ['pleurotus-eryngii', 'pleurotus-ostreatus'],
     es: {
       title: 'Setas de cardo a la plancha',
       intro: 'Carnosas y jugosas; perfectas como guarnición o tapa.',
