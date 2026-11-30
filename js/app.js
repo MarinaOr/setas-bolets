@@ -19,7 +19,7 @@
     month: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12']
   };
   const DIMS = ['species', 'location', 'area', 'campaign', 'campaignYear', 'season', 'month', 'year', 'edibility'];
-  const METRICS = ['units', 'weight', 'outings'];
+  const METRICS = ['weight', 'outings'];   // ja no es compten unitats, només el pes
   const TYPES = ['bar', 'hbar', 'donut', 'pie', 'line'];
 
   /* ------------------------------------------------------------------ */
@@ -64,11 +64,16 @@
       widgets: DEFAULT_WIDGETS.map(w => ({ ...w })),
       dash: { year: '', campaign: '', month: '', location: '', species: '' },
       dashView: 'charts',  // 'charts' | 'map'
-      mapMetric: 'units',
+      mapMetric: 'weight',
       recYear: '',
       catalogTab: 'species',
       showHidden: false
     };
+  }
+
+  // Les unitats s'han eliminat: els gràfics que les feien servir passen a pes
+  function migrateWidgets(ws) {
+    return ws.map(w => (w.metric === 'units' || !w.metric ? { ...w, metric: 'weight' } : w));
   }
 
   function readLocal(key) {
@@ -86,7 +91,8 @@
     PREDEFINED_SPECIES.forEach(p => { if (!have.has(p.id)) out.species.push({ ...p, builtin: true, hidden: false }); });
     out.locations = Array.isArray(s.locations) ? s.locations : [];
     out.outings = Array.isArray(s.outings) ? s.outings : [];
-    out.widgets = Array.isArray(s.widgets) ? s.widgets : d.widgets;
+    out.widgets = migrateWidgets(Array.isArray(s.widgets) ? s.widgets : d.widgets);
+    if (!METRICS.includes(out.mapMetric)) out.mapMetric = 'weight';
     out.recipes = Array.isArray(s.recipes) ? s.recipes : [];
     return out;
   }
@@ -133,7 +139,7 @@
       weightUnit: p.weightUnit || 'kg',
       campaigns: Array.isArray(p.campaigns) ? p.campaigns : defaultCampaigns(p.lang || state.lang),
       plateSel: Array.isArray(p.plateSel) ? p.plateSel : null,
-      widgets: Array.isArray(p.widgets) ? p.widgets : DEFAULT_WIDGETS.map(w => ({ ...w })),
+      widgets: migrateWidgets(Array.isArray(p.widgets) ? p.widgets : DEFAULT_WIDGETS.map(w => ({ ...w }))),
       species,
       locations: data.locations,
       outings: data.outings,
@@ -357,7 +363,7 @@
       o.items.forEach(it => out.push({
         outingId: o.id, date: o.date, y, m,
         locationId: o.locationId, speciesId: it.speciesId,
-        count: +it.count || 0, weight: +it.weight || 0
+        weight: +it.weight || 0
       }));
     });
     return out;
@@ -414,7 +420,7 @@
       if (!map.has(key)) map.set(key, new Set());
       map.get(key).add(r.outingId);
     } else {
-      map.set(key, (map.get(key) || 0) + (metric === 'weight' ? r.weight * wFactor() : r.count));
+      map.set(key, (map.get(key) || 0) + r.weight * wFactor());
     }
   }
 
@@ -422,7 +428,7 @@
   function colorAssign(dim) {
     const all = flatRecords();
     const totals = new Map();
-    all.forEach(r => { const k = dimKey(r, dim); totals.set(k, (totals.get(k) || 0) + r.count + r.weight); });
+    all.forEach(r => { const k = dimKey(r, dim); totals.set(k, (totals.get(k) || 0) + r.weight + 1e-6); });
     let keys = Array.from(totals.keys());
     if (ORDERED_DIMS[dim] && keys.length <= 8) {
       keys.sort((a, b) => ORDERED_DIMS[dim].indexOf(a) - ORDERED_DIMS[dim].indexOf(b));
@@ -693,15 +699,14 @@
         lastMonth = ym;
       }
       const loc = locationById(o.locationId);
-      const units = o.items.reduce((a, i) => a + (+i.count || 0), 0);
       const kg = o.items.reduce((a, i) => a + (+i.weight || 0), 0);
       html += `<button class="card outing" data-id="${o.id}" type="button">
         <div class="outing-top">
           <span class="outing-date">${fmtDate(o.date)}</span>
-          <span class="outing-tot">${units ? fmtInt(units) + ' ' + t('records.units') : ''}${units && kg ? ' · ' : ''}${kg ? fmtW(kg) : ''}</span>
+          <span class="outing-tot">${kg ? fmtW(kg) : ''}</span>
         </div>
         <div class="outing-loc">${esc(loc ? loc.name : noLocLabel())}${loc && loc.area ? ` <span class="muted">· ${esc(loc.area)}</span>` : ''}</div>
-        <div class="tags">${o.items.map(i => `<span class="tag">${esc(spName(speciesById(i.speciesId)))}${i.count ? ` <b>${fmtInt(i.count)}</b>` : ''}${i.weight ? ` <b>${fmtW(i.weight)}</b>` : ''}</span>`).join('')}</div>
+        <div class="tags">${o.items.map(i => `<span class="tag">${esc(spName(speciesById(i.speciesId)))}${i.weight ? ` <b>${fmtW(i.weight)}</b>` : ''}</span>`).join('')}</div>
         ${o.notes ? `<div class="outing-notes">${esc(o.notes)}</div>` : ''}
       </button>`;
     });
@@ -741,9 +746,9 @@
   function openOuting(id) {
     const existing = id ? state.outings.find(o => o.id === id) : null;
     const o = existing ? JSON.parse(JSON.stringify(existing)) : {
-      id: uid(), date: todayISO(), locationId: state.lastLocationId || '', notes: '', items: [{ speciesId: '', count: '', weight: '' }]
+      id: uid(), date: todayISO(), locationId: state.lastLocationId || '', notes: '', items: [{ speciesId: '', weight: '' }]
     };
-    if (!o.items.length) o.items.push({ speciesId: '', count: '', weight: '' });
+    if (!o.items.length) o.items.push({ speciesId: '', weight: '' });
 
     const locOptions = () => `<option value="">${t('outing.chooseLocation')}</option>` +
       sortedLocations().map(l => `<option value="${l.id}" ${l.id === o.locationId ? 'selected' : ''}>${esc(l.name)}${l.area ? ' · ' + esc(l.area) : ''}</option>`).join('');
@@ -754,7 +759,6 @@
       <div class="item-row">
         <label class="f grow"><span>${t('outing.species')}</span><select name="sp">${spOptions(it.speciesId)}</select></label>
         <div class="item-nums">
-          <label class="f"><span>${t('outing.count')}</span><input name="count" type="number" inputmode="numeric" min="0" step="1" value="${esc(it.count)}"></label>
           <label class="f"><span>${t('outing.weight')}</span><input name="weight" type="number" inputmode="decimal" min="0" step="${wUnit() === 'g' ? '1' : '0.01'}" value="${!(+it.weight) ? '' : +(it.weight * wFactor()).toFixed(3)}"></label>
           <button type="button" class="icon-btn rm-row" aria-label="${t('outing.removeRow')}"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 11v6M14 11v6M6 7l1 12h10l1-12M9 7V4h6v3"/></svg></button>
         </div>
@@ -788,7 +792,7 @@
     });
     wireRows();
     $('#addRow', dlg).onclick = () => {
-      items.insertAdjacentHTML('beforeend', rowHTML({ speciesId: '', count: '', weight: '' }));
+      items.insertAdjacentHTML('beforeend', rowHTML({ speciesId: '', weight: '' }));
       wireRows();
       $$('.item-row select', items).pop().focus();
     };
@@ -809,9 +813,8 @@
       const loc = form.loc.value;
       const rows = $$('.item-row', items).map(r => ({
         speciesId: $('select', r).value,
-        count: $('[name=count]', r).value === '' ? 0 : Math.max(0, Math.round(+$('[name=count]', r).value)),
         weight: $('[name=weight]', r).value === '' ? 0 : Math.max(0, +(+$('[name=weight]', r).value / wFactor()).toFixed(4))
-      })).filter(r => r.speciesId && (r.count > 0 || r.weight > 0));
+      })).filter(r => r.speciesId && r.weight > 0);
       const fail = m => { err.textContent = m; err.hidden = false; };
       if (!date) return fail(t('outing.errDate'));
       if (!loc) return fail(t('outing.errLocation'));
@@ -949,7 +952,6 @@
       </select></label>`;
 
     const recs = filteredRecords();
-    const units = recs.reduce((a, r) => a + r.count, 0);
     const kg = recs.reduce((a, r) => a + r.weight, 0);
     const outings = new Set(recs.map(r => r.outingId)).size;
     const species = new Set(recs.map(r => r.speciesId)).size;
@@ -967,12 +969,13 @@
         ${sel('species', t('dim.species'), [['', t('common.allF')], ...sortedSpecies(true).filter(s => usedSp.has(s.id)).map(s => [s.id, spName(s)])], f.species)}
       </div>
       <section class="kpis">
-        <div class="kpi hero"><span class="kpi-l">${t('dash.kpi.units')}</span><span class="kpi-v">${fmtInt(units)}</span></div>
-        <div class="kpi"><span class="kpi-l">${t('dash.kpi.weight')}</span><span class="kpi-v">${fmtW(kg)}</span></div>
+        <div class="kpi hero"><span class="kpi-l">${t('dash.kpi.weight')}</span><span class="kpi-v">${fmtW(kg)}</span></div>
         <div class="kpi"><span class="kpi-l">${t('dash.kpi.outings')}</span><span class="kpi-v">${fmtInt(outings)}</span></div>
         <div class="kpi"><span class="kpi-l">${t('dash.kpi.species')}</span><span class="kpi-v">${fmtInt(species)}</span></div>
       </section>
       ${mapView ? '<div id="mapBox"></div>' : `
+      ${viewing ? '' : `<div class="dash-top"><button class="btn ghost small" id="addChartTop" type="button">${t('dash.addChart')}</button></div>`}
+      ${!state.widgets.length ? `<section class="card pad empty-charts"><p class="muted">${t('dash.noCharts')}</p></section>` : ''}
       <div id="widgets" class="widgets"></div>
       ${viewing ? '' : `<div class="dash-actions">
         <button class="btn primary block" id="addChart" type="button">${t('dash.addChart')}</button>
@@ -985,6 +988,7 @@
     if (mapView) { renderMapView($('#mapBox', v), recs); return; }
     if (mapInstance) { mapInstance.remove(); mapInstance = null; }
     if (!viewing) $('#addChart', v).onclick = () => openWidget(null);
+    if (!viewing) $('#addChartTop', v).onclick = () => openWidget(null);
     if (!viewing) $('#resetCharts', v).onclick = () => {
       if (!confirmBox(t('dash.resetConfirm'))) return;
       state.widgets = DEFAULT_WIDGETS.map(w => ({ ...w }));
@@ -1005,12 +1009,20 @@
           </button>
           ${viewing ? '' : `<button class="icon-btn" data-act="edit" type="button" aria-label="${t('common.edit')}" title="${t('common.edit')}">
             <svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM14 6l4 4"/></svg>
+          </button>
+          <button class="icon-btn" data-act="delete" type="button" aria-label="${t('dash.deleteChart')}" title="${t('dash.deleteChart')}">
+            <svg viewBox="0 0 24 24"><path d="M5 7h14M10 11v6M14 11v6M6 7l1 12h10l1-12M9 7V4h6v3"/></svg>
           </button>`}
         </header>
         <div class="widget-body"></div>`;
       wrap.appendChild(card);
       $('[data-act=table]', card).onclick = () => { w.asTable = !w.asTable; save(); renderDashboard(v); };
       if (!viewing) $('[data-act=edit]', card).onclick = () => openWidget(w.id);
+      if (!viewing) $('[data-act=delete]', card).onclick = () => {
+        if (!confirmBox(t('dash.deleteChartConfirm', { n: widgetTitle(w) }))) return;
+        state.widgets = state.widgets.filter(x => x.id !== w.id);
+        save(); toast(t('common.deleted')); renderDashboard(v);
+      };
       const body = $('.widget-body', card);
       if (!recs.length) { body.innerHTML = `<p class="muted">${t('dash.noData')}</p>`; return; }
       const spec = buildChartSpec(w, recs);
@@ -1030,7 +1042,7 @@
   };
   function openWidget(id) {
     const existing = id ? state.widgets.find(w => w.id === id) : null;
-    const w = existing ? { ...existing } : { id: 'w-' + uid(), type: 'bar', dim: 'species', breakdown: '', metric: 'units', title: '' };
+    const w = existing ? { ...existing } : { id: 'w-' + uid(), type: 'bar', dim: 'species', breakdown: '', metric: 'weight', title: '' };
     const body = `
       <div class="f"><span>${t('chart.type')}</span>
         <div class="seg types">${TYPES.map(ty => `
@@ -1106,7 +1118,7 @@
     </div>`;
     if (tab === 'species') {
       const picked = new Map();
-      recs.forEach(r => picked.set(r.speciesId, (picked.get(r.speciesId) || 0) + r.count));
+      recs.forEach(r => picked.set(r.speciesId, (picked.get(r.speciesId) || 0) + r.weight));
       const other = state.lang === 'ca' ? 'es' : 'ca';
       html += `<div class="row-inline between">
         <input type="search" id="spSearch" placeholder="${t('common.search')}" class="grow">
@@ -1120,7 +1132,7 @@
               <span class="li-title">${esc(spName(s))}${s.hidden ? ` <span class="badge">${t('catalog.hidden')}</span>` : ''}${!s.builtin ? ` <span class="badge">${t('catalog.custom')}</span>` : ''}</span>
               <span class="li-sub">${s.sci ? `<i>${esc(s.sci)}</i> · ` : ''}${esc(s[other] || '')}</span>
             </span>
-            <span class="li-side">${picked.get(s.id) ? t('catalog.picked', { n: fmtInt(picked.get(s.id)) }) : ''}</span>
+            <span class="li-side">${picked.get(s.id) ? t('catalog.picked', { n: fmtW(picked.get(s.id)) }) : ''}</span>
           </button></li>`).join('')}
       </ul>
       <button class="btn primary block" id="addSp" type="button">${t('catalog.addSpecies')}</button>
@@ -1370,11 +1382,10 @@
     const info = SPECIES_INFO[id] || {};
     const other = state.lang === 'ca' ? 'es' : 'ca';
     const recs = flatRecords().filter(r => r.speciesId === id);
-    const units = recs.reduce((a, r) => a + r.count, 0);
     const kg = recs.reduce((a, r) => a + r.weight, 0);
     const outs = new Set(recs.map(r => r.outingId)).size;
     const byLoc = new Map();
-    recs.forEach(r => byLoc.set(r.locationId, (byLoc.get(r.locationId) || 0) + r.count + r.weight));
+    recs.forEach(r => byLoc.set(r.locationId, (byLoc.get(r.locationId) || 0) + r.weight));
     const best = [...byLoc.entries()].sort((a, b) => b[1] - a[1])[0];
     const bestLoc = best && locationById(best[0]);
 
@@ -1386,7 +1397,7 @@
       ${info.warn ? `<div class="warn"><b>⚠ ${t('sp.warning')}</b><p>${t('warn.' + info.warn)}</p></div>` : ''}
       ${wikiTitle(s) ? `<h4>${t('sp.description')}</h4><p id="spDesc" class="muted">${t('sp.loading')}</p><p class="small" id="spSrc" hidden></p>` : ''}
       <h4>${t('sp.yours')}</h4>
-      <p>${recs.length ? t('sp.yoursText', { n: fmtInt(units), kg: fmtW(kg), o: fmtInt(outs) }) : `<span class="muted">${t('sp.noneYet')}</span>`}</p>
+      <p>${recs.length ? t('sp.yoursText', { kg: fmtW(kg), o: fmtInt(outs) }) : `<span class="muted">${t('sp.noneYet')}</span>`}</p>
       ${bestLoc ? `<p class="muted small">${t('sp.bestSpot', { l: esc(bestLoc.name) })}</p>` : ''}`;
     const foot = `
       <button type="button" class="btn ghost" id="spEdit">${t('common.edit')}</button>
@@ -1712,15 +1723,15 @@
   const hasCoords = l => l && l.lat !== '' && l.lng !== '' && l.lat != null && l.lng != null && isFinite(parseFloat(l.lat)) && isFinite(parseFloat(l.lng));
 
   function renderMapView(box, recs) {
-    const metric = METRICS.includes(state.mapMetric) ? state.mapMetric : 'units';
+    const metric = METRICS.includes(state.mapMetric) ? state.mapMetric : 'weight';
     const byLoc = new Map();
     recs.forEach(r => {
-      if (!byLoc.has(r.locationId)) byLoc.set(r.locationId, { units: 0, kg: 0, outs: new Set(), sp: new Map() });
+      if (!byLoc.has(r.locationId)) byLoc.set(r.locationId, { kg: 0, outs: new Set(), sp: new Map() });
       const a = byLoc.get(r.locationId);
-      a.units += r.count; a.kg += r.weight; a.outs.add(r.outingId);
-      a.sp.set(r.speciesId, (a.sp.get(r.speciesId) || 0) + r.count + r.weight);
+      a.kg += r.weight; a.outs.add(r.outingId);
+      a.sp.set(r.speciesId, (a.sp.get(r.speciesId) || 0) + r.weight);
     });
-    const val = a => (metric === 'weight' ? a.kg * wFactor() : metric === 'outings' ? a.outs.size : a.units);
+    const val = a => (metric === 'outings' ? a.outs.size : a.kg * wFactor());
     const rows = [...byLoc.entries()].map(([id, a]) => ({ loc: locationById(id), a, v: val(a) }))
       .filter(x => x.loc).sort((x, y) => y.v - x.v);
     const withC = rows.filter(x => hasCoords(x.loc));
@@ -1729,15 +1740,15 @@
       <article class="card pad map-card">
         <div class="row-inline between map-head">
           <span class="small muted">${t('dash.mapSize')}</span>
-          <div class="seg tabs3 mini">${METRICS.map(m => `<button class="seg-btn ${metric === m ? 'on' : ''}" data-mm="${m}" type="button">${t('metric.' + m)}</button>`).join('')}</div>
+          <div class="seg tabs2 mini">${METRICS.map(m => `<button class="seg-btn ${metric === m ? 'on' : ''}" data-mm="${m}" type="button">${t('metric.' + m)}</button>`).join('')}</div>
         </div>
         <div id="map" class="map" role="region" aria-label="${t('dash.viewMap')}"></div>
         ${noC ? `<p class="muted small">${t(noC === 1 ? 'dash.mapNoCoords1' : 'dash.mapNoCoords', { n: noC })}</p>` : ''}
         ${!withC.length ? `<p class="muted small">${t(recs.length ? 'dash.mapEmpty' : 'dash.noData')}</p>` : ''}
       </article>
       ${rows.length ? `<article class="card pad"><div class="table-scroll"><table class="data-table">
-        <tr><th>${t('dim.location')}</th><th>${t('metric.units')}</th><th>${t('metric.weight')}</th><th>${t('metric.outings')}</th></tr>
-        ${rows.map(x => `<tr><th>${esc(x.loc.name)}</th><td>${fmtInt(x.a.units)}</td><td>${fmtW(x.a.kg)}</td><td>${fmtInt(x.a.outs.size)}</td></tr>`).join('')}
+        <tr><th>${t('dim.location')}</th><th>${t('metric.weight')}</th><th>${t('metric.outings')}</th></tr>
+        ${rows.map(x => `<tr><th>${esc(x.loc.name)}</th><td>${fmtW(x.a.kg)}</td><td>${fmtInt(x.a.outs.size)}</td></tr>`).join('')}
       </table></div></article>` : ''}`;
     $$('[data-mm]', box).forEach(b => b.onclick = () => { state.mapMetric = b.dataset.mm; save(); renderMapView(box, recs); });
     if (mapInstance) { mapInstance.remove(); mapInstance = null; }
@@ -1760,7 +1771,7 @@
           .addTo(map)
           .bindTooltip(esc(x.loc.name))
           .bindPopup(`<b>${esc(x.loc.name)}</b>${x.loc.area ? `<br>${esc(x.loc.area)}` : ''}
-            <br>${fmtInt(x.a.units)} ${t('records.units')} · ${fmtW(x.a.kg)} · ${t(x.a.outs.size === 1 ? 'records.count1' : 'records.count', { n: x.a.outs.size })}
+            <br>${fmtW(x.a.kg)} · ${t(x.a.outs.size === 1 ? 'records.count1' : 'records.count', { n: x.a.outs.size })}
             ${top ? `<br><small>${top}</small>` : ''}`);
       });
       if (pts.length === 1) map.setView(pts[0], 12);
@@ -1981,7 +1992,7 @@
       <h4>${t('outing.location')}</h4>
       <p>${esc(loc ? loc.name : noLocLabel())}${loc && loc.area ? ` <span class="muted">· ${esc(loc.area)}</span>` : ''}</p>
       <h4>${t('outing.species')}</h4>
-      <ul class="ingredients">${o.items.map(i => `<li>${esc(spName(speciesById(i.speciesId)))}${i.count ? ` — ${fmtInt(i.count)} ${t('records.units')}` : ''}${i.weight ? ` — ${fmtW(i.weight)}` : ''}</li>`).join('')}</ul>
+      <ul class="ingredients">${o.items.map(i => `<li>${esc(spName(speciesById(i.speciesId)))}${i.weight ? ` — ${fmtW(i.weight)}` : ''}</li>`).join('')}</ul>
       ${o.notes ? `<h4>${t('outing.notes')}</h4><p>${esc(o.notes)}</p>` : ''}`;
     openSheet(fmtDate(o.date), body, `<span class="spacer"></span><button type="button" class="btn primary" data-close>${t('common.close')}</button>`);
   }
@@ -2077,14 +2088,14 @@
     const dec = v => String(v).replace('.', ',');
     const q = s => `"${String(s == null ? '' : s).replace(/"/g, '""')}"`;
     const head = state.lang === 'ca'
-      ? ['Data', 'Ubicació', 'Zona', 'Espècie', 'Nom científic', 'Unitats', 'Pes (' + wUnit() + ')', 'Notes']
-      : ['Fecha', 'Ubicación', 'Zona', 'Especie', 'Nombre científico', 'Unidades', 'Peso (' + wUnit() + ')', 'Notas'];
+      ? ['Data', 'Ubicació', 'Zona', 'Espècie', 'Nom científic', 'Pes (' + wUnit() + ')', 'Notes']
+      : ['Fecha', 'Ubicación', 'Zona', 'Especie', 'Nombre científico', 'Peso (' + wUnit() + ')', 'Notas'];
     const lines = [head.map(q).join(';')];
     state.outings.slice().sort((a, b) => a.date.localeCompare(b.date)).forEach(o => {
       const l = locationById(o.locationId);
       o.items.forEach(it => {
         const s = speciesById(it.speciesId);
-        lines.push([o.date, l ? l.name : '', l ? l.area : '', spName(s), s ? s.sci : '', it.count || 0, dec(+((it.weight || 0) * wFactor()).toFixed(3)), o.notes].map(q).join(';'));
+        lines.push([o.date, l ? l.name : '', l ? l.area : '', spName(s), s ? s.sci : '', dec(+((it.weight || 0) * wFactor()).toFixed(3)), o.notes].map(q).join(';'));
       });
     });
     download(`gulets-${todayISO()}.csv`, '﻿' + lines.join('\r\n'), 'text/csv;charset=utf-8');

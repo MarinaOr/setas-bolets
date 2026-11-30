@@ -45,11 +45,11 @@ window.PREDEFINED_SPECIES = [
 
 /* Gráficos predefinidos del panel · Gràfics predefinits del tauler */
 window.DEFAULT_WIDGETS = [
-  { id: 'w-species',  type: 'donut', dim: 'species',  breakdown: '',        metric: 'units' },
-  { id: 'w-location', type: 'hbar',  dim: 'location', breakdown: '',        metric: 'units' },
-  { id: 'w-season',   type: 'bar',   dim: 'campaign', breakdown: '',        metric: 'units' },
+  { id: 'w-species',  type: 'donut', dim: 'species',  breakdown: '',        metric: 'weight' },
+  { id: 'w-location', type: 'hbar',  dim: 'location', breakdown: '',        metric: 'weight' },
+  { id: 'w-season',   type: 'bar',   dim: 'campaign', breakdown: '',        metric: 'weight' },
   { id: 'w-month',    type: 'line',  dim: 'month',    breakdown: '',        metric: 'weight' },
-  { id: 'w-year',     type: 'bar',   dim: 'year',     breakdown: 'species', metric: 'units' }
+  { id: 'w-year',     type: 'bar',   dim: 'year',     breakdown: 'species', metric: 'weight' }
 ];
 
 /*

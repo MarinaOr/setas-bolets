@@ -198,7 +198,7 @@ select:disabled { opacity: .5; }
   background: var(--surface-2); border-radius: 12px; padding: 10px 10px 0; margin: 0 0 10px;
 }
 .item-row .f { margin-bottom: 10px; }
-.item-nums { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: end; }
+.item-nums { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: end; }
 .item-nums .icon-btn { margin-bottom: 12px; }
 
 /* ---------- Hoja (diálogo) ---------- */
@@ -258,7 +258,7 @@ dialog.sheet::backdrop { background: rgba(0,0,0,.42); }
 .filters { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 12px; }
 @media (min-width: 640px) { .filters { grid-template-columns: repeat(5, 1fr); } }
 .filters select { min-height: 40px; padding: 6px 10px; font-size: 14px; }
-.kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
+.kpis { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 12px; }
 .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .kpi.hero { grid-column: 1 / -1; }
 .kpi-l { font-size: 12.5px; color: var(--text-2); }
@@ -333,7 +333,7 @@ dialog.sheet::backdrop { background: rgba(0,0,0,.42); }
   .view.view-dashboard { max-width: 1180px; }
   .view-dashboard .widgets { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; }
   .view-dashboard .widget { margin: 0; }
-  .view-dashboard .kpis { grid-template-columns: 2fr 1fr 1fr 1fr; }
+  .view-dashboard .kpis { grid-template-columns: 2fr 1fr 1fr; }
   .view-dashboard .kpi.hero { grid-column: auto; }
   .view-dashboard .dash-actions { max-width: 420px; margin: 16px auto 0; }
   .fab { right: 32px; }
@@ -456,3 +456,8 @@ dialog.sheet::backdrop { background: rgba(0,0,0,.42); }
 .share-add { flex-wrap: nowrap; margin-top: 10px; }
 .share-add input { flex: 1; min-width: 0; }
 .banner.col { flex-direction: column; align-items: stretch; }
+
+/* ---------- Gràfics: afegir a dalt ---------- */
+.dash-top { display: flex; justify-content: flex-end; margin: -2px 0 10px; }
+.empty-charts { text-align: center; }
+.widget-head .icon-btn { width: 36px; height: 36px; }

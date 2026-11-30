@@ -1,9 +1,9 @@
 /* Service worker: la app funciona sin conexión (en el monte). Sube CACHE al publicar cambios. */
-const CACHE = 'gulets-v7';
+const CACHE = 'gulets-v10';
 const RUNTIME = 'gulets-runtime';
 const ASSETS = [
   './', 'index.html', 'manifest.webmanifest', 'css/styles.css',
-  'js/i18n.js', 'js/data.js', 'js/charts.js', 'js/recipes.js', 'js/culinary.js', 'js/app.js',
+  'js/i18n.js', 'js/data.js', 'js/charts.js', 'js/recipes.js', 'js/recipes-more.js', 'js/culinary.js', 'js/app.js',
   'js/cloud.js', 'js/firebase-config.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'
 ];
