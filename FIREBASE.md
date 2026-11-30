@@ -42,4 +42,11 @@ Sube el cambio a GitHub (y aumenta `CACHE` en `sw.js`). Al abrir la app aparecer
 > Estos valores no son secretos: identifican el proyecto. Los datos están protegidos por las reglas
 > de Firestore, que solo permiten a cada usuario leer y escribir lo suyo.
 
+## Compartir con amigos
+Para compartir, cada persona necesita su cuenta con el **correo verificado** (las cuentas de Google ya lo están;
+con correo y contraseña la app envía el correo de verificación al crear la cuenta).
+Las reglas de [`firestore.rules`](firestore.rules) solo permiten a los amigos **leer** salidas y especies, y las
+ubicaciones solo si el propietario lo ha permitido. **Cada vez que cambie `firestore.rules`, vuelve a publicarlas**
+en la consola (Firestore Database → Reglas).
+
 Si ya tenías salidas guardadas en el dispositivo, al entrar por primera vez la app te ofrecerá subirlas a tu cuenta.

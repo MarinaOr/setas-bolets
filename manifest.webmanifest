@@ -1,7 +1,7 @@
 {
-  "name": "Setas · Bolets",
-  "short_name": "Setas",
-  "description": "Registro de setas recolectadas · Registre de bolets collits",
+  "name": "Gulets",
+  "short_name": "Gulets",
+  "description": "Gulets: registro de setas recolectadas · registre de bolets collits",
   "lang": "es",
   "start_url": "./",
   "scope": "./",

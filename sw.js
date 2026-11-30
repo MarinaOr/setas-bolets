@@ -1,6 +1,6 @@
 /* Service worker: la app funciona sin conexión (en el monte). Sube CACHE al publicar cambios. */
-const CACHE = 'setas-bolets-v2';
-const RUNTIME = 'setas-bolets-runtime';
+const CACHE = 'gulets-v7';
+const RUNTIME = 'gulets-runtime';
 const ASSETS = [
   './', 'index.html', 'manifest.webmanifest', 'css/styles.css',
   'js/i18n.js', 'js/data.js', 'js/charts.js', 'js/recipes.js', 'js/culinary.js', 'js/app.js',
@@ -37,6 +37,11 @@ self.addEventListener('fetch', e => {
   }
   // Librería de Firebase (versión fija): caché primero
   if (url.hostname === 'www.gstatic.com' && url.pathname.startsWith('/firebasejs/')) {
+    e.respondWith(cacheFirst(req, RUNTIME));
+    return;
+  }
+  // Librería del mapa (versión fija) y teselas del mapa: caché primero
+  if ((url.hostname === 'unpkg.com' && url.pathname.startsWith('/leaflet@')) || url.hostname === 'tile.openstreetmap.org') {
     e.respondWith(cacheFirst(req, RUNTIME));
     return;
   }

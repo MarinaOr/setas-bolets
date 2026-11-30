@@ -1,4 +1,4 @@
-/* Setas · Bolets — lógica principal de la aplicación */
+/* Gulets — lógica principal de la aplicación */
 (function () {
   'use strict';
 
@@ -18,7 +18,7 @@
     edibility: ['exc', 'good', 'caut', 'unk'],
     month: ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12']
   };
-  const DIMS = ['species', 'location', 'area', 'season', 'campaign', 'month', 'year', 'edibility'];
+  const DIMS = ['species', 'location', 'area', 'campaign', 'campaignYear', 'season', 'month', 'year', 'edibility'];
   const METRICS = ['units', 'weight', 'outings'];
   const TYPES = ['bar', 'hbar', 'donut', 'pie', 'line'];
 
@@ -38,8 +38,12 @@
   let user = null;    // { uid, email, name }
   let fatalMsg = '';
   let authMode = 'signin';
+  let viewing = null;      // amigo cuyos datos se están viendo (solo lectura): { uid, name, email, locations }
+  let ownState = null;     // mis datos mientras veo los de un amigo
+  let myViewers = [];      // con quién comparto mis datos
+  let sharedWithMe = [];   // quién comparte sus datos conmigo
   let state; // se inicializa al arrancar (ver "Arranque")
-  const UI_FIELDS = ['tab', 'dash', 'recYear', 'catalogTab', 'showHidden', 'lastLocationId', 'plateSel', 'plateTab'];
+  const UI_FIELDS = ['tab', 'dash', 'recYear', 'catalogTab', 'showHidden', 'lastLocationId', 'plateTab', 'dashView', 'mapMetric'];
 
   function defaultState() {
     const saved = readLocal(STORE_KEY);
@@ -49,16 +53,18 @@
       lang,
       theme: (saved && saved.theme) || 'auto',
       weightUnit: 'kg',
-      seasonStarts: { ...DEFAULT_SEASON_STARTS },
-      campaignStart: 9,
+      campaigns: defaultCampaigns(lang), // temporadas personalizadas
       plateSel: null,      // bolets seleccionats a "Al Plat" (null = els que he collit)
       plateTab: 'props',
       tab: 'records',
       species: PREDEFINED_SPECIES.map(s => ({ ...s, builtin: true, hidden: false })),
       locations: [],
       outings: [],
+      recipes: [],         // recetas propias
       widgets: DEFAULT_WIDGETS.map(w => ({ ...w })),
-      dash: { year: '', season: '', location: '', species: '' },
+      dash: { year: '', campaign: '', month: '', location: '', species: '' },
+      dashView: 'charts',  // 'charts' | 'map'
+      mapMetric: 'units',
       recYear: '',
       catalogTab: 'species',
       showHidden: false
@@ -81,12 +87,15 @@
     out.locations = Array.isArray(s.locations) ? s.locations : [];
     out.outings = Array.isArray(s.outings) ? s.outings : [];
     out.widgets = Array.isArray(s.widgets) ? s.widgets : d.widgets;
+    out.recipes = Array.isArray(s.recipes) ? s.recipes : [];
     return out;
   }
 
   const uiKey = () => `${STORE_KEY}.ui.${user.uid}`;
+  const unsyncedKey = () => `${STORE_KEY}.unsynced.${user.uid}`;
 
   function save() {
+    if (viewing) return;   // datos de un amigo: solo lectura, nunca se guardan
     try {
       if (mode === 'cloud') {
         const ui = {};
@@ -96,7 +105,7 @@
       } else if (mode === 'local') {
         localStorage.setItem(STORE_KEY, JSON.stringify(state));
       }
-    } catch (e) { toast('⚠ ' + e.message); }
+    } catch (e) { toast('⚠ ' + t('settings.saveErr')); console.error(e); }
   }
 
   /* ---------- Conversión estado <-> nube ---------- */
@@ -106,8 +115,9 @@
   }
   function toCloud(st) {
     return {
-      prefs: { lang: st.lang, theme: st.theme, weightUnit: st.weightUnit, widgets: st.widgets, seasonStarts: st.seasonStarts, campaignStart: st.campaignStart },
+      prefs: { lang: st.lang, theme: st.theme, weightUnit: st.weightUnit, widgets: st.widgets, campaigns: st.campaigns, plateSel: Array.isArray(st.plateSel) ? st.plateSel : null },
       outings: st.outings,
+      recipes: st.recipes || [],
       locations: st.locations,
       species: st.species.filter(s => !isPristine(s)) // solo especies propias o editadas
     };
@@ -121,12 +131,13 @@
       lang: p.lang || state.lang,
       theme: p.theme || state.theme,
       weightUnit: p.weightUnit || 'kg',
-      seasonStarts: p.seasonStarts && validSeasonStarts({ ...DEFAULT_SEASON_STARTS, ...p.seasonStarts }) ? { ...DEFAULT_SEASON_STARTS, ...p.seasonStarts } : { ...DEFAULT_SEASON_STARTS },
-      campaignStart: +p.campaignStart || 9,
+      campaigns: Array.isArray(p.campaigns) ? p.campaigns : defaultCampaigns(p.lang || state.lang),
+      plateSel: Array.isArray(p.plateSel) ? p.plateSel : null,
       widgets: Array.isArray(p.widgets) ? p.widgets : DEFAULT_WIDGETS.map(w => ({ ...w })),
       species,
       locations: data.locations,
-      outings: data.outings
+      outings: data.outings,
+      recipes: data.recipes || []
     };
   }
   function stable(v) {
@@ -137,7 +148,7 @@
   function signature(st) {
     const byId = arr => arr.slice().sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
     const c = toCloud(st);
-    return stable({ prefs: c.prefs, outings: byId(c.outings), locations: byId(c.locations), species: byId(c.species) });
+    return stable({ prefs: c.prefs, outings: byId(c.outings), locations: byId(c.locations), species: byId(c.species), recipes: byId(c.recipes) });
   }
 
   /* Datos recibidos de la nube (carga inicial y cambios desde otros dispositivos) */
@@ -151,28 +162,67 @@
       UI_FIELDS.forEach(k => { if (ui[k] !== undefined) state[k] = ui[k]; });
       state.dash = { ...base.dash, ...(ui.dash || {}) };
       mode = 'cloud';
-      offerLocalImport(data);
+      // Cambios que no llegaron a confirmarse en la nube la última vez: se recuperan y se reenvían
+      const unsynced = readLocal(unsyncedKey());
+      if (unsynced) { mergeData(state, unsynced, true); toast(t('sync.recovered')); }
+      purgeDemo(state);
+      save();
+      offerLocalImport();
       render();
       return;
     }
-    if (signature({ ...state, ...next }) !== signature(state)) {
-      Object.assign(state, next);
-      render();
+    if (syncFailed) return;   // no pisar cambios locales que aún no se han podido guardar
+    const target = viewing ? ownState : state;
+    if (signature({ ...target, ...next }) !== signature(target)) {
+      Object.assign(target, next);
+      if (!viewing) render();
     }
   }
 
-  /* Primer acceso: ofrece subir los datos que ya había en este dispositivo */
-  function offerLocalImport(data) {
+  /* Fusiona datos por id. preferIncoming: en caso de conflicto gana "data" */
+  function mergeData(st, data, preferIncoming) {
+    const merge = (a, b) => {
+      const m = new Map((a || []).map(x => [x.id, x]));
+      (b || []).forEach(x => { if (preferIncoming || !m.has(x.id)) m.set(x.id, x); });
+      return [...m.values()];
+    };
+    st.outings = merge(st.outings, data.outings);
+    st.locations = merge(st.locations, data.locations);
+    st.recipes = merge(st.recipes, data.recipes);
+    st.species = merge(st.species, (data.species || []).filter(x => !isPristine(x)));
+    if (preferIncoming && data.prefs) Object.assign(st, fromCloud({ prefs: data.prefs, species: [], locations: st.locations, outings: st.outings, recipes: st.recipes }), { species: st.species });
+  }
+
+  /* Datos guardados en este dispositivo sin cuenta que aún no están en la cuenta */
+  function localOnlyData() {
+    const local = readLocal(STORE_KEY);
+    if (!local) return null;
+    const l = normalize(local);
+    purgeDemo(l);
+    const has = (arr, id) => arr.some(x => x.id === id);
+    const out = {
+      outings: l.outings.filter(x => !has(state.outings, x.id)),
+      locations: l.locations.filter(x => !has(state.locations, x.id)),
+      recipes: l.recipes.filter(x => !has(state.recipes, x.id)),
+      species: l.species.filter(x => !isPristine(x) && !state.species.some(y => y.id === x.id && !isPristine(y)))
+    };
+    out.n = out.outings.length + out.locations.length + out.recipes.length + out.species.length;
+    return out.n ? out : null;
+  }
+  function uploadLocalData() {
+    const extra = localOnlyData();
+    if (!extra) return 0;
+    mergeData(state, extra, false);   // en caso de conflicto se queda lo que ya hay en la cuenta
+    save();
+    return extra.n;
+  }
+  /* Al entrar: ofrece añadir a la cuenta lo que había en el dispositivo (una vez por cuenta) */
+  function offerLocalImport() {
     const flag = `${STORE_KEY}.imported.${user.uid}`;
     if (localStorage.getItem(flag)) return;
-    const local = readLocal(STORE_KEY);
-    const cloudEmpty = !data.outings.length && !data.locations.length && !data.species.length;
-    const n = local && Array.isArray(local.outings) ? local.outings.length : 0;
-    if (cloudEmpty && n > 0 && window.confirm(t('auth.importLocal', { n }))) {
-      const l = normalize(local);
-      Object.assign(state, { species: l.species, locations: l.locations, outings: l.outings, widgets: l.widgets });
-      save();
-      toast(t('settings.importOk'));
+    const extra = localOnlyData();
+    if (extra && window.confirm(t('auth.importLocal', { n: extra.outings.length, m: extra.n }))) {
+      toast(t('settings.uploadLocalDone', { n: uploadLocalData() }));
     }
     localStorage.setItem(flag, '1');
   }
@@ -190,7 +240,7 @@
     let s = (I18N[state.lang] && I18N[state.lang][key]) || I18N.es[key] || key;
     if (params) Object.keys(params).forEach(k => { s = s.replace('{' + k + '}', params[k]); });
     // valores por defecto: unidad de peso elegida y meses de la temporada micológica
-    return s.replace('{u}', wUnit()).replace('{c}', () => campaignRange());
+    return s.replace('{u}', wUnit());
   }
   const lower = s => s.charAt(0).toLocaleLowerCase(locale()) + s.slice(1);
 
@@ -219,42 +269,54 @@
     const wd = WEEKDAYS[state.lang][new Date(y, m - 1, d).getDay()];
     return `${wd} ${d} ${MONTHS[state.lang][m - 1].toLowerCase()} ${y}`;
   }
-  /* Estaciones configurables: mes en que empieza cada una (termina el mes antes de la siguiente) */
-  const SEASONS = ['spring', 'summer', 'autumn', 'winter'];
-  const DEFAULT_SEASON_STARTS = { spring: 3, summer: 6, autumn: 9, winter: 12 };
-  const seasonStarts = () => ({ ...DEFAULT_SEASON_STARTS, ...(state.seasonStarts || {}) });
-  function validSeasonStarts(st) {
-    // en orden cíclico primavera → verano → otoño → invierno, todos distintos
-    const s = SEASONS.map(k => +st[k]);
-    if (new Set(s).size !== 4 || s.some(m => !(m >= 1 && m <= 12))) return false;
-    const rel = s.map(m => (m - s[0] + 12) % 12);
-    return rel[0] < rel[1] && rel[1] < rel[2] && rel[2] < rel[3];
-  }
+  /* Estaciones del año (fijas, según el calendario) */
   function seasonOf(m) {
-    const st = seasonStarts();
-    let best = 'winter', bestDist = 99;
-    SEASONS.forEach(k => { const d = (m - st[k] + 12) % 12; if (d < bestDist) { bestDist = d; best = k; } });
-    return best;
+    if (m >= 3 && m <= 5) return 'spring';
+    if (m >= 6 && m <= 8) return 'summer';
+    if (m >= 9 && m <= 11) return 'autumn';
+    return 'winter';
   }
-  function seasonRange(k) {
-    const st = seasonStarts();
-    const i = SEASONS.indexOf(k);
-    const end = ((st[SEASONS[(i + 1) % 4]] - 2 + 12) % 12) + 1;
-    const M = MONTHS[state.lang];
-    return st[k] === end ? M[end - 1] : `${M[st[k] - 1]}–${M[end - 1]}`;
+
+  /*
+   * Temporadas personalizadas (Ajustes): nombre + mes de inicio y de fin.
+   * Pueden cruzar el cambio de año (p. ej. noviembre–febrero) y no pueden solaparse.
+   * Los meses que no están en ninguna temporada cuentan como "Fuera de temporada".
+   */
+  const NO_CAMPAIGN = '__none';
+  function defaultCampaigns(lang) {
+    return lang === 'ca'
+      ? [{ id: 'c-autumn', name: 'Temporada de tardor', start: 9, end: 12 }, { id: 'c-spring', name: 'Temporada de primavera', start: 3, end: 6 }]
+      : [{ id: 'c-autumn', name: 'Temporada de otoño', start: 9, end: 12 }, { id: 'c-spring', name: 'Temporada de primavera', start: 3, end: 6 }];
   }
-  /* Temporada micológica: empieza en el mes elegido (por defecto septiembre) */
-  const campaignStart = () => +state.campaignStart || 9;
-  function campaignOf(y, m) {
-    const cs = campaignStart();
-    if (cs === 1) return String(y);
-    const start = m >= cs ? y : y - 1;
-    return `${start}-${String((start + 1) % 100).padStart(2, '0')}`;
+  const campaigns = () => (Array.isArray(state.campaigns) ? state.campaigns : []);
+  function campaignMonths(c) {
+    const out = [];
+    let m = +c.start;
+    for (let i = 0; i < 12; i++) { out.push(m); if (m === +c.end) break; m = (m % 12) + 1; }
+    return out;
   }
-  function campaignRange() {
-    const cs = campaignStart();
-    const M = MONTHS[state.lang];
-    return `${M[cs - 1]}–${M[(cs + 10) % 12]}`.toLowerCase();
+  const campaignFor = m => campaigns().find(c => campaignMonths(c).includes(m)) || null;
+  function campaignOf(y, m) { const c = campaignFor(m); return c ? c.id : NO_CAMPAIGN; }
+  function campaignYearOf(y, m) {
+    const c = campaignFor(m);
+    if (!c) return NO_CAMPAIGN;
+    return c.id + '|' + (m >= +c.start ? y : y - 1); // si cruza el año, cuenta el año de inicio
+  }
+  function validateCampaigns(list) {
+    if (list.some(c => !c.name.trim())) return 'settings.campErrName';
+    const used = new Set();
+    for (const c of list) for (const m of campaignMonths(c)) { if (used.has(m)) return 'settings.campErrOverlap'; used.add(m); }
+    return '';
+  }
+  const campIdx = id => { const i = campaigns().findIndex(c => c.id === id); return i < 0 ? 999 : i; };
+  function cmpCampaignKeys(dim) {
+    return (a, b) => {
+      if (dim === 'campaignYear') {
+        const [ia, ya] = a.split('|'), [ib, yb] = b.split('|');
+        return (+ya || 99999) - (+yb || 99999) || campIdx(ia) - campIdx(ib);
+      }
+      return campIdx(a) - campIdx(b);
+    };
   }
 
   const speciesById = id => state.species.find(s => s.id === id);
@@ -311,6 +373,7 @@
       case 'area': { const l = locationById(r.locationId); return (l && l.area && l.area.trim()) || ''; }
       case 'season': return seasonOf(r.m);
       case 'campaign': return campaignOf(r.y, r.m);
+      case 'campaignYear': return campaignYearOf(r.y, r.m);
       case 'month': return String(r.m);
       case 'year': return String(r.y);
       case 'edibility': { const s = speciesById(r.speciesId); return (s && s.ed) || 'unk'; }
@@ -322,11 +385,23 @@
     if (key === OTHER) return t('common.other');
     switch (dim) {
       case 'species': return spName(speciesById(key));
-      case 'location': { const l = locationById(key); return l ? l.name : t('common.noLocation'); }
+      case 'location': { const l = locationById(key); return l ? l.name : noLocLabel(); }
       case 'area': return key || t('common.noArea');
       case 'season': return t('season.' + key);
       case 'month': return MONTHS[state.lang][+key - 1];
       case 'edibility': return t('ed.' + key);
+      case 'campaign': {
+        if (key === NO_CAMPAIGN) return t('season.none');
+        const c = campaigns().find(x => x.id === key);
+        return c ? c.name : '?';
+      }
+      case 'campaignYear': {
+        if (key === NO_CAMPAIGN) return t('season.none');
+        const [id, sy] = key.split('|');
+        const c = campaigns().find(x => x.id === id);
+        if (!c) return '?';
+        return `${c.name} ${+c.start > +c.end ? `${sy}-${String((+sy + 1) % 100).padStart(2, '0')}` : sy}`;
+      }
       default: return key;
     }
   }
@@ -351,7 +426,9 @@
     let keys = Array.from(totals.keys());
     if (ORDERED_DIMS[dim] && keys.length <= 8) {
       keys.sort((a, b) => ORDERED_DIMS[dim].indexOf(a) - ORDERED_DIMS[dim].indexOf(b));
-    } else if ((dim === 'year' || dim === 'campaign') && keys.length <= 8) {
+    } else if ((dim === 'campaign' || dim === 'campaignYear') && keys.length <= 8) {
+      keys.sort(cmpCampaignKeys(dim));
+    } else if (dim === 'year' && keys.length <= 8) {
       keys.sort();
     } else {
       keys.sort((a, b) => totals.get(b) - totals.get(a));
@@ -376,7 +453,11 @@
       for (let y = ys[0]; y <= ys[ys.length - 1]; y++) out.push(String(y));
       return out;
     }
-    if (dim === 'campaign') return keys.slice().sort();
+    if (dim === 'campaign') {
+      if (!fillZeros) return keys.slice().sort(cmpCampaignKeys(dim));
+      return campaigns().map(c => c.id).concat(keys.includes(NO_CAMPAIGN) ? [NO_CAMPAIGN] : []);
+    }
+    if (dim === 'campaignYear') return keys.slice().sort(cmpCampaignKeys(dim));
     return keys.slice().sort((a, b) => (values.get(b) || 0) - (values.get(a) || 0));
   }
 
@@ -397,7 +478,7 @@
       const acc = new Map();
       recs.forEach(r => addTo(acc, keyFn(r), r, metric));
       const vals = new Map(Array.from(acc, ([k, v]) => [k, metricValue(v, metric)]));
-      const fill = (type === 'bar' || type === 'line') && !!(ORDERED_DIMS[dim] || dim === 'year');
+      const fill = (type === 'bar' || type === 'line') && !!(ORDERED_DIMS[dim] || dim === 'year' || dim === 'campaign');
       let keys = orderKeys(dim, Array.from(vals.keys()).filter(k => k !== OTHER), vals, fill);
       if (circular) {
         keys = keys.filter(k => vals.get(k) > 0);
@@ -425,7 +506,7 @@
       addTo(totalsAcc, k, r, metric);
     });
     const totals = new Map(Array.from(totalsAcc, ([k, v]) => [k, metricValue(v, metric)]));
-    const fill = (type === 'bar' || type === 'line') && !!(ORDERED_DIMS[dim] || dim === 'year');
+    const fill = (type === 'bar' || type === 'line') && !!(ORDERED_DIMS[dim] || dim === 'year' || dim === 'campaign');
     const keys = orderKeys(dim, Array.from(outer.keys()), totals, fill);
     const present = new Set();
     outer.forEach(m => m.forEach((_, bk) => present.add(bk)));
@@ -465,9 +546,13 @@
     $('#langBtn').textContent = state.lang.toUpperCase();
     $$('[data-i18n]').forEach(el => { el.textContent = t(el.dataset.i18n); });
     const ready = mode === 'local' || mode === 'cloud';
+    updateSyncIcon();
     $('#tabbar').hidden = !ready;
-    $$('#tabbar button').forEach(b => b.classList.toggle('active', b.dataset.tab === state.tab));
-    $('#fab').hidden = !ready || !(state.tab === 'records' || state.tab === 'dashboard');
+    $$('#tabbar button').forEach(b => {
+      b.classList.toggle('active', b.dataset.tab === state.tab);
+      b.hidden = !!viewing && !['records', 'dashboard'].includes(b.dataset.tab);
+    });
+    $('#fab').hidden = !ready || !!viewing || !(state.tab === 'records' || state.tab === 'dashboard');
     $('#fab').setAttribute('aria-label', t('outing.new'));
   }
 
@@ -570,24 +655,30 @@
   /* ------------------------------------------------------------------ */
   /* Vista: salidas                                                       */
   /* ------------------------------------------------------------------ */
+  const BACKUP_DAYS = 30;
+  const needsBackup = () => mode === 'local' && state.outings.length > 0 && Date.now() - (state.lastBackup || 0) > BACKUP_DAYS * 864e5;
+
   function renderRecords(v) {
     const outings = state.outings.slice().sort((a, b) => b.date.localeCompare(a.date));
     if (!outings.length) {
-      v.innerHTML = `
+      v.innerHTML = peopleChipsHTML() + (viewing
+        ? `<section class="empty"><p>${t('share.emptyFriend', { n: esc(personName(viewing)) })}</p></section>`
+        : `
         <section class="empty">
           <div class="empty-illu" aria-hidden="true"><img src="icons/icon.svg" alt=""></div>
           <h2>${t('records.empty.title')}</h2>
           <p>${t('records.empty.text')}</p>
-          <button class="btn ghost" id="demoBtn" type="button">${t('records.demo')}</button>
-        </section>`;
-      $('#demoBtn').onclick = () => { loadDemo(); toast(t('settings.demoLoaded')); render(); };
+        </section>`);
+      wirePeople(v);
       return;
     }
     const years = Array.from(new Set(outings.map(o => o.date.slice(0, 4)))).sort().reverse();
     if (state.recYear && !years.includes(state.recYear)) state.recYear = '';
     const shown = state.recYear ? outings.filter(o => o.date.startsWith(state.recYear)) : outings;
 
-    let html = `<div class="chips" role="tablist">
+    let html = peopleChipsHTML();
+    html += needsBackup() ? `<div class="banner"><p>💾 ${t('backup.reminder')}</p><button class="btn small primary" id="backupNow" type="button">${t('backup.now')}</button></div>` : '';
+    html += `<div class="chips" role="tablist">
       <button class="chip ${!state.recYear ? 'on' : ''}" data-year="">${t('common.all')}</button>
       ${years.map(y => `<button class="chip ${state.recYear === y ? 'on' : ''}" data-year="${y}">${y}</button>`).join('')}
     </div>
@@ -609,14 +700,16 @@
           <span class="outing-date">${fmtDate(o.date)}</span>
           <span class="outing-tot">${units ? fmtInt(units) + ' ' + t('records.units') : ''}${units && kg ? ' · ' : ''}${kg ? fmtW(kg) : ''}</span>
         </div>
-        <div class="outing-loc">${esc(loc ? loc.name : t('common.noLocation'))}${loc && loc.area ? ` <span class="muted">· ${esc(loc.area)}</span>` : ''}</div>
+        <div class="outing-loc">${esc(loc ? loc.name : noLocLabel())}${loc && loc.area ? ` <span class="muted">· ${esc(loc.area)}</span>` : ''}</div>
         <div class="tags">${o.items.map(i => `<span class="tag">${esc(spName(speciesById(i.speciesId)))}${i.count ? ` <b>${fmtInt(i.count)}</b>` : ''}${i.weight ? ` <b>${fmtW(i.weight)}</b>` : ''}</span>`).join('')}</div>
         ${o.notes ? `<div class="outing-notes">${esc(o.notes)}</div>` : ''}
       </button>`;
     });
     v.innerHTML = html;
     $$('.chip[data-year]', v).forEach(b => b.onclick = () => { state.recYear = b.dataset.year; save(); render(); });
-    $$('.outing', v).forEach(b => b.onclick = () => openOuting(b.dataset.id));
+    if ($('#backupNow', v)) $('#backupNow', v).onclick = () => { exportJSON(); render(); };
+    $$('.outing', v).forEach(b => b.onclick = () => (viewing ? openOutingReadOnly(b.dataset.id) : openOuting(b.dataset.id)));
+    wirePeople(v);
   }
 
   /* ------------------------------------------------------------------ */
@@ -724,7 +817,6 @@
       if (!loc) return fail(t('outing.errLocation'));
       if (!rows.length) return fail(t('outing.errRows'));
       const rec = { id: o.id, date, locationId: loc, notes: form.notes.value.trim(), items: rows };
-      if (existing && existing.demo) rec.demo = true;
       const idx = state.outings.findIndex(x => x.id === o.id);
       if (idx >= 0) state.outings[idx] = rec; else state.outings.push(rec);
       state.lastLocationId = loc;
@@ -779,7 +871,6 @@
       const name = form.name.value.trim();
       if (!name) { const e = $('#err', dlg); e.textContent = t('location.errName'); e.hidden = false; return; }
       const rec = { id: l.id, name, area: form.area.value.trim(), lat: form.lat.value, lng: form.lng.value };
-      if (existing && existing.demo) rec.demo = true;
       const idx = state.locations.findIndex(x => x.id === l.id);
       if (idx >= 0) state.locations[idx] = rec; else state.locations.push(rec);
       save(); dlg.close(); toast(t('common.saved'));
@@ -833,7 +924,8 @@
     const f = state.dash;
     return flatRecords().filter(r =>
       (!f.year || String(r.y) === f.year) &&
-      (!f.season || seasonOf(r.m) === f.season) &&
+      (!f.campaign || campaignOf(r.y, r.m) === f.campaign) &&
+      (!f.month || String(r.m) === f.month) &&
       (!f.location || r.locationId === f.location) &&
       (!f.species || r.speciesId === f.species));
   }
@@ -841,12 +933,13 @@
   function renderDashboard(v) {
     const all = flatRecords();
     if (!all.length) {
-      v.innerHTML = `<section class="empty"><h2>${t('dash.title')}</h2><p>${t('dash.empty')}</p>
-        <button class="btn ghost" id="demoBtn" type="button">${t('records.demo')}</button></section>`;
-      $('#demoBtn').onclick = () => { loadDemo(); toast(t('settings.demoLoaded')); render(); };
+      v.innerHTML = peopleChipsHTML() + `<section class="empty"><h2>${t('dash.title')}</h2><p>${viewing ? t('share.emptyFriend', { n: esc(personName(viewing)) }) : t('dash.empty')}</p></section>`;
+      wirePeople(v);
       return;
     }
     const f = state.dash;
+    if (f.location && !locationById(f.location)) f.location = '';
+    const mapView = state.dashView === 'map';
     const years = Array.from(new Set(all.map(r => String(r.y)))).sort().reverse();
     const usedSp = new Set(all.map(r => r.speciesId));
     const usedLoc = new Set(all.map(r => r.locationId));
@@ -861,10 +954,15 @@
     const outings = new Set(recs.map(r => r.outingId)).size;
     const species = new Set(recs.map(r => r.speciesId)).size;
 
-    v.innerHTML = `
+    v.innerHTML = peopleChipsHTML() + `
+      <div class="seg tabs2">
+        <button class="seg-btn ${!mapView ? 'on' : ''}" data-dv="charts" type="button">${t('dash.viewCharts')}</button>
+        <button class="seg-btn ${mapView ? 'on' : ''}" data-dv="map" type="button">${t('dash.viewMap')}</button>
+      </div>
       <div class="filters">
         ${sel('year', t('dim.year'), [['', t('common.all')], ...years.map(y => [y, y])], f.year)}
-        ${sel('season', t('dim.season'), [['', t('common.allF')], ...ORDERED_DIMS.season.map(s => [s, t('season.' + s)])], f.season)}
+        ${sel('campaign', t('dim.campaign'), [['', t('common.allF')], ...campaigns().map(c => [c.id, c.name]), [NO_CAMPAIGN, t('season.none')]], f.campaign)}
+        ${sel('month', t('dim.month'), [['', t('common.all')], ...MONTHS_LONG[state.lang].map((m, i) => [String(i + 1), m.charAt(0).toUpperCase() + m.slice(1)])], f.month)}
         ${sel('location', t('dim.location'), [['', t('common.allF')], ...sortedLocations().filter(l => usedLoc.has(l.id)).map(l => [l.id, l.name])], f.location)}
         ${sel('species', t('dim.species'), [['', t('common.allF')], ...sortedSpecies(true).filter(s => usedSp.has(s.id)).map(s => [s.id, spName(s)])], f.species)}
       </div>
@@ -874,15 +972,20 @@
         <div class="kpi"><span class="kpi-l">${t('dash.kpi.outings')}</span><span class="kpi-v">${fmtInt(outings)}</span></div>
         <div class="kpi"><span class="kpi-l">${t('dash.kpi.species')}</span><span class="kpi-v">${fmtInt(species)}</span></div>
       </section>
+      ${mapView ? '<div id="mapBox"></div>' : `
       <div id="widgets" class="widgets"></div>
-      <div class="dash-actions">
+      ${viewing ? '' : `<div class="dash-actions">
         <button class="btn primary block" id="addChart" type="button">${t('dash.addChart')}</button>
         <button class="btn ghost block small" id="resetCharts" type="button">${t('dash.resetCharts')}</button>
-      </div>`;
+      </div>`}`}`;
 
     $$('[data-filter]', v).forEach(s => s.onchange = () => { state.dash[s.dataset.filter] = s.value; save(); renderDashboard(v); });
-    $('#addChart', v).onclick = () => openWidget(null);
-    $('#resetCharts', v).onclick = () => {
+    $$('[data-dv]', v).forEach(b => b.onclick = () => { state.dashView = b.dataset.dv; save(); renderDashboard(v); });
+    wirePeople(v);
+    if (mapView) { renderMapView($('#mapBox', v), recs); return; }
+    if (mapInstance) { mapInstance.remove(); mapInstance = null; }
+    if (!viewing) $('#addChart', v).onclick = () => openWidget(null);
+    if (!viewing) $('#resetCharts', v).onclick = () => {
       if (!confirmBox(t('dash.resetConfirm'))) return;
       state.widgets = DEFAULT_WIDGETS.map(w => ({ ...w }));
       save(); renderDashboard(v);
@@ -900,14 +1003,14 @@
               ? '<svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>'
               : '<svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zM3 10h18M3 15h18M9 5v14"/></svg>'}
           </button>
-          <button class="icon-btn" data-act="edit" type="button" aria-label="${t('common.edit')}" title="${t('common.edit')}">
+          ${viewing ? '' : `<button class="icon-btn" data-act="edit" type="button" aria-label="${t('common.edit')}" title="${t('common.edit')}">
             <svg viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16zM14 6l4 4"/></svg>
-          </button>
+          </button>`}
         </header>
         <div class="widget-body"></div>`;
       wrap.appendChild(card);
       $('[data-act=table]', card).onclick = () => { w.asTable = !w.asTable; save(); renderDashboard(v); };
-      $('[data-act=edit]', card).onclick = () => openWidget(w.id);
+      if (!viewing) $('[data-act=edit]', card).onclick = () => openWidget(w.id);
       const body = $('.widget-body', card);
       if (!recs.length) { body.innerHTML = `<p class="muted">${t('dash.noData')}</p>`; return; }
       const spec = buildChartSpec(w, recs);
@@ -1035,7 +1138,10 @@
           </span>
           <span class="li-side">${counts.get(l.id) ? t(counts.get(l.id) === 1 ? 'records.count1' : 'records.count', { n: counts.get(l.id) }) : ''}</span>
         </button></li>`).join('')}</ul>` : `<p class="muted">${t('catalog.noLocations')}</p>`;
-      html += `<button class="btn primary block" id="addLoc" type="button">${t('catalog.addLocation')}</button>`;
+      html += `<button class="btn primary block" id="addLoc" type="button">${t('catalog.addLocation')}</button>
+        <button class="btn ghost block" id="impLoc" type="button">⇪ ${t('catalog.importLocations')}</button>
+        <input type="file" id="locFile" hidden>
+        <p class="muted small">${t('catalog.importHint')}</p>`;
     }
     v.innerHTML = html;
     $$('[data-ct]', v).forEach(b => b.onclick = () => { state.catalogTab = b.dataset.ct; save(); render(); });
@@ -1051,14 +1157,26 @@
     } else {
       $$('[data-loc]', v).forEach(b => b.onclick = () => openLocation(b.dataset.loc));
       $('#addLoc', v).onclick = () => openLocation(null);
+      $('#impLoc', v).onclick = () => $('#locFile', v).click();
+      $('#locFile', v).onchange = e => { importLocationsFile(e.target.files[0]); e.target.value = ''; };
     }
   }
 
   /* ------------------------------------------------------------------ */
   /* Vista: ajustes                                                       */
   /* ------------------------------------------------------------------ */
+  const monthOptions = sel => MONTHS_LONG[state.lang].map((m, i) => `<option value="${i + 1}" ${+sel === i + 1 ? 'selected' : ''}>${esc(m)}</option>`).join('');
+  const campRowHTML = c => `
+    <div class="camp-row" data-id="${esc(c.id)}">
+      <input class="camp-name" value="${esc(c.name)}" placeholder="${t('settings.campaignNamePh')}" aria-label="${t('settings.campaignName')}">
+      <div class="camp-months">
+        <label class="f compact"><span>${t('settings.from')}</span><select class="camp-start">${monthOptions(c.start)}</select></label>
+        <label class="f compact"><span>${t('settings.to')}</span><select class="camp-end">${monthOptions(c.end)}</select></label>
+        <button class="icon-btn camp-del" type="button" aria-label="${t('common.delete')}"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 11v6M14 11v6M6 7l1 12h10l1-12M9 7V4h6v3"/></svg></button>
+      </div>
+    </div>`;
+
   function renderSettings(v) {
-    const hasDemo = state.outings.some(o => o.demo) || state.locations.some(l => l.demo);
     const nRecs = state.outings.reduce((a, o) => a + o.items.length, 0);
     v.innerHTML = `
       ${mode === 'cloud' ? `
@@ -1067,10 +1185,13 @@
         <div class="grow">
           <div class="li-title">${esc(user.name || user.email)}</div>
           ${user.name ? `<div class="muted small">${esc(user.email)}</div>` : ''}
-          <div class="muted small">☁ ${t('auth.synced')}</div>
+          <div class="muted small sync-text" id="syncText">${syncText()}</div>
         </div>
         <button class="btn ghost small" id="signOut" type="button">${t('auth.signout')}</button>
-      </section>` : ''}
+      </section>
+      ${localOnlyData() ? `<section class="card pad"><p class="small">${t('settings.uploadLocalHint', { n: localOnlyData().n })}</p>
+        <button class="btn primary block" id="uploadLocal" type="button">${t('settings.uploadLocal')}</button></section>` : ''}
+      ${shareSectionHTML()}` : ''}
       <section class="card pad">
         <h3>${t('settings.language')}</h3>
         <div class="seg tabs2">
@@ -1088,38 +1209,24 @@
         </div>
       </section>
       <section class="card pad">
-        <h3>${t('settings.seasons')}</h3>
-        <p class="muted small">${t('settings.seasonsHint')}</p>
-        <div class="season-grid">
-          ${SEASONS.map(k => `
-            <label class="f compact"><span>${t('season.' + k)}</span>
-              <select data-season="${k}">${MONTHS_LONG[state.lang].map((m, i) => `<option value="${i + 1}" ${seasonStarts()[k] === i + 1 ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
-            </label>
-            <span class="season-range" data-range="${k}">${esc(seasonRange(k))}</span>`).join('')}
-        </div>
-        <p class="err" id="seasonErr" hidden>${t('settings.seasonsErr')}</p>
-        <h3>${t('settings.campaign')}</h3>
-        <p class="muted small">${t('settings.campaignHint')}</p>
-        <div class="season-grid">
-          <label class="f compact"><span>${t('settings.campaignStart')}</span>
-            <select id="campaignStart">${MONTHS_LONG[state.lang].map((m, i) => `<option value="${i + 1}" ${campaignStart() === i + 1 ? 'selected' : ''}>${esc(m)}</option>`).join('')}</select>
-          </label>
-          <span class="season-range">${esc(campaignRange())}</span>
-        </div>
-        <button class="btn ghost small" id="resetSeasons" type="button">${t('settings.resetSeasons')}</button>
+        <h3>${t('settings.campaigns')}</h3>
+        <p class="muted small">${t('settings.campaignsHint')}</p>
+        <div id="campList">${campaigns().map(campRowHTML).join('')}</div>
+        <button class="btn ghost small" id="addCamp" type="button">${t('settings.addCampaign')}</button>
+        <p class="err" id="campErr" hidden></p>
+        <div class="row-inline"><span class="spacer"></span><button class="btn primary" id="saveCamps" type="button">${t('settings.saveCampaigns')}</button></div>
       </section>
       <section class="card pad">
         <h3>${t('settings.data')}</h3>
         <p class="muted small">${t(mode === 'cloud' ? 'settings.dataInfoCloud' : 'settings.dataInfo')}</p>
+        ${storagePersisted === null ? '' : `<p class="small">${storagePersisted ? '✓ ' + t('settings.persistOn') : '⚠ ' + t('settings.persistOff')}</p>`}
+        ${state.lastBackup ? `<p class="muted small">${t('backup.last', { d: new Date(state.lastBackup).toLocaleDateString(locale()) })}</p>` : ''}
         <p class="small">${t('settings.stats', { r: fmtInt(nRecs), l: fmtInt(state.locations.length), s: fmtInt(state.species.length) })}</p>
         <div class="stack">
           <button class="btn ghost block" id="expJson" type="button">${t('settings.exportJson')}</button>
           <button class="btn ghost block" id="expCsv" type="button">${t('settings.exportCsv')}</button>
           <button class="btn ghost block" id="imp" type="button">${t('settings.import')}</button>
           <input type="file" id="impFile" accept="application/json,.json" hidden>
-          ${hasDemo
-            ? `<button class="btn ghost block" id="demoRm" type="button">${t('settings.demoRemove')}</button>`
-            : `<button class="btn ghost block" id="demoAdd" type="button">${t('settings.demoLoad')}</button>`}
           <button class="btn danger ghost block" id="wipe" type="button">${t('settings.wipe')}</button>
         </div>
       </section>
@@ -1136,26 +1243,41 @@
     $$('[data-lang]', v).forEach(b => b.onclick = () => { state.lang = b.dataset.lang; save(); render(); });
     $$('[data-theme-opt]', v).forEach(b => b.onclick = () => { state.theme = b.dataset.themeOpt; save(); render(); });
     $$('[data-wunit]', v).forEach(b => b.onclick = () => { state.weightUnit = b.dataset.wunit; save(); render(); });
-    $$('[data-season]', v).forEach(sel => sel.onchange = () => {
-      const next = { ...seasonStarts() };
-      $$('[data-season]', v).forEach(s => { next[s.dataset.season] = +s.value; });
-      const ok = validSeasonStarts(next);
-      $('#seasonErr', v).hidden = ok;
-      if (!ok) return;
-      state.seasonStarts = next;
-      save();
-      SEASONS.forEach(k => { $(`[data-range="${k}"]`, v).textContent = seasonRange(k); });
-      toast(t('common.saved'));
-    });
-    $('#campaignStart', v).onchange = e => { state.campaignStart = +e.target.value; save(); render(); toast(t('common.saved')); };
-    $('#resetSeasons', v).onclick = () => { state.seasonStarts = { ...DEFAULT_SEASON_STARTS }; state.campaignStart = 9; save(); render(); };
-    if (mode === 'cloud') $('#signOut', v).onclick = () => cloud.signOut();
+    const wireCampRows = () => $$('.camp-del', v).forEach(b => b.onclick = () => b.closest('.camp-row').remove());
+    wireCampRows();
+    $('#addCamp', v).onclick = () => {
+      const used = new Set();
+      $$('.camp-row', v).forEach(r => campaignMonths({ start: +$('.camp-start', r).value, end: +$('.camp-end', r).value }).forEach(m => used.add(m)));
+      const free = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].find(m => !used.has(m)) || 1;
+      $('#campList', v).insertAdjacentHTML('beforeend', campRowHTML({ id: 'c-' + uid(), name: '', start: free, end: free }));
+      wireCampRows();
+      $$('.camp-name', v).pop().focus();
+    };
+    $('#saveCamps', v).onclick = () => {
+      const list = $$('.camp-row', v).map(r => ({
+        id: r.dataset.id, name: $('.camp-name', r).value.trim(),
+        start: +$('.camp-start', r).value, end: +$('.camp-end', r).value
+      }));
+      const err = validateCampaigns(list);
+      const e = $('#campErr', v);
+      e.hidden = !err;
+      if (err) { e.textContent = t(err); return; }
+      state.campaigns = list;
+      if (state.dash.campaign && state.dash.campaign !== NO_CAMPAIGN && !list.some(c => c.id === state.dash.campaign)) state.dash.campaign = '';
+      save(); render(); toast(t('common.saved'));
+    };
+    if (mode === 'cloud') {
+      $('#signOut', v).onclick = () => {
+        if (cloud.hasPending() && !confirmBox(t('sync.signoutPending'))) return;
+        cloud.signOut();
+      };
+      if ($('#uploadLocal', v)) $('#uploadLocal', v).onclick = () => { toast(t('settings.uploadLocalDone', { n: uploadLocalData() })); render(); };
+      wireShareSection(v);
+    }
     $('#expJson', v).onclick = exportJSON;
     $('#expCsv', v).onclick = exportCSV;
     $('#imp', v).onclick = () => $('#impFile', v).click();
     $('#impFile', v).onchange = e => importJSON(e.target.files[0]);
-    if (hasDemo) $('#demoRm', v).onclick = () => { removeDemo(); toast(t('settings.demoRemoved')); render(); };
-    else $('#demoAdd', v).onclick = () => { loadDemo(); toast(t('settings.demoLoaded')); render(); };
     $('#wipe', v).onclick = () => {
       if (!confirmBox(t('settings.wipeConfirm'))) return;
       const keep = { lang: state.lang, theme: state.theme, weightUnit: state.weightUnit };
@@ -1303,7 +1425,16 @@
     return ids.map(speciesById).filter(Boolean)
       .sort((a, b) => spName(a).localeCompare(spName(b), locale()));
   }
-  const recipesFor = id => RECIPES.filter(r => r.species.includes(id));
+  /* Recetas: predefinidas (es/ca) + propias del usuario (un solo idioma) */
+  const allRecipes = () => RECIPES.concat((state.recipes || []).map(r => ({ ...r, custom: true })));
+  const recipeText = r => (r.custom ? r : (r[state.lang] || r.es));
+  const recipesFor = id => allRecipes().filter(r => (r.species || []).includes(id));
+  function recipeMeta(r, tag = 'span') {
+    const parts = [];
+    if (+r.time) parts.push(`⏱ ${t('recipe.time', { n: r.time })}`);
+    if (+r.serves) parts.push(`🍽 ${t('recipe.serves', { n: r.serves })}`);
+    return parts.length ? `<${tag} class="recipe-meta">${parts.join(' · ')}</${tag}>` : '';
+  }
   const tagList = (prefix, arr) => (arr || []).map(k => `<span class="tag soft">${t(prefix + k)}</span>`).join('');
 
   function renderPlate(v) {
@@ -1318,7 +1449,8 @@
         <span class="sel-icons">${sel.slice(0, 4).map(s => thumbHTML(s, 'xs')).join('')}</span>
         <span class="grow">${sel.length ? t(sel.length === 1 ? 'plate.selected1' : 'plate.selected', { n: sel.length }) : t('plate.noneSelected')}</span>
         <span class="sel-edit">${t('plate.choose')}</span>
-      </button>`;
+      </button>
+      ${sub === 'recipes' ? `<button class="btn primary block" id="newRecipe" type="button">${t('recipe.add')}</button>` : ''}`;
 
     if (!sel.length) {
       html += `<section class="empty"><p>${t('plate.empty')}</p>
@@ -1362,11 +1494,11 @@
         html += `<section class="plate-group">
           <h3 class="plate-gh" data-sp="${esc(s.id)}">${thumbHTML(s, 'sm')} ${esc(spName(s))} <span class="muted small">· ${rs.length}</span></h3>
           ${rs.length ? rs.map(r => {
-            const R = r[state.lang] || r.es;
-            return `<button class="card recipe-card" data-recipe="${r.id}" type="button">
-              <span class="li-title">${esc(R.title)}</span>
-              <span class="li-sub">${esc(R.intro)}</span>
-              <span class="recipe-meta">⏱ ${t('recipe.time', { n: r.time })} · 🍽 ${t('recipe.serves', { n: r.serves })}</span>
+            const R = recipeText(r);
+            return `<button class="card recipe-card" data-recipe="${esc(r.id)}" type="button">
+              <span class="li-title">${esc(R.title)}${r.custom ? ` <span class="badge">${t('recipe.custom')}</span>` : ''}</span>
+              ${R.intro ? `<span class="li-sub">${esc(R.intro)}</span>` : ''}
+              ${recipeMeta(r)}
             </button>`;
           }).join('') : `<p class="muted small">${t('plate.noRecipes')}</p>`}
         </section>`;
@@ -1375,6 +1507,7 @@
     v.innerHTML = html;
     $$('[data-pt]', v).forEach(b => b.onclick = () => { state.plateTab = b.dataset.pt; save(); render(); });
     $('#pickSp', v).onclick = openSpeciesPicker;
+    if ($('#newRecipe', v)) $('#newRecipe', v).onclick = () => openRecipeEditor(null);
     if ($('#pickSp2', v)) $('#pickSp2', v).onclick = openSpeciesPicker;
     $$('[data-sp]', v).forEach(h => h.onclick = () => openSpeciesDetail(h.dataset.sp));
     $$('[data-recipe]', v).forEach(b => b.onclick = () => openRecipe(b.dataset.recipe));
@@ -1435,21 +1568,490 @@
 
   /* ---------- Receta ---------- */
   function openRecipe(id) {
-    const r = RECIPES.find(x => x.id === id);
+    const r = allRecipes().find(x => x.id === id);
     if (!r) return;
-    const R = r[state.lang] || r.es;
+    const R = recipeText(r);
+    const ings = (R.ingredients || []).filter(Boolean), steps = (R.steps || []).filter(Boolean);
     const body = `
-      <p class="muted">${esc(R.intro)}</p>
-      <p class="recipe-meta">⏱ ${t('recipe.time', { n: r.time })} · 🍽 ${t('recipe.serves', { n: r.serves })}</p>
+      ${R.intro ? `<p class="muted">${esc(R.intro)}</p>` : ''}
+      ${recipeMeta(r, 'p')}
       <h4>${t('recipe.species')}</h4>
       <div class="tags">${r.species.map(sid => { const s = speciesById(sid); return s ? `<button type="button" class="tag tag-btn" data-sp="${esc(sid)}">${esc(spName(s))}</button>` : ''; }).join('')}</div>
-      <h4>${t('recipe.ingredients')}</h4>
-      <ul class="ingredients">${R.ingredients.map(i => `<li>${esc(i)}</li>`).join('')}</ul>
-      <h4>${t('recipe.steps')}</h4>
-      <ol class="steps">${R.steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>
+      ${ings.length ? `<h4>${t('recipe.ingredients')}</h4><ul class="ingredients">${ings.map(i => `<li>${esc(i)}</li>`).join('')}</ul>` : ''}
+      ${steps.length ? `<h4>${t('recipe.steps')}</h4><ol class="steps">${steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
       <p class="plate-note">💡 ${t('recipe.tip')}</p>`;
-    const dlg = openSheet(R.title, body, `<span class="spacer"></span><button type="button" class="btn primary" data-close>${t('common.close')}</button>`);
+    const foot = r.custom
+      ? `<button type="button" class="btn danger ghost" id="rDel">${t('common.delete')}</button>
+         <span class="spacer"></span>
+         <button type="button" class="btn ghost" id="rEdit">${t('common.edit')}</button>
+         <button type="button" class="btn primary" data-close>${t('common.close')}</button>`
+      : `<span class="spacer"></span><button type="button" class="btn primary" data-close>${t('common.close')}</button>`;
+    const dlg = openSheet(R.title, body, foot);
     $$('[data-sp]', dlg).forEach(b => b.onclick = () => openSpeciesDetail(b.dataset.sp));
+    if (r.custom) {
+      $('#rEdit', dlg).onclick = () => { dlg.close(); openRecipeEditor(id); };
+      $('#rDel', dlg).onclick = () => {
+        if (!confirmBox(t('common.confirmDelete'))) return;
+        state.recipes = state.recipes.filter(x => x.id !== id);
+        save(); dlg.close(); toast(t('common.deleted')); render();
+      };
+    }
+  }
+
+  /* ---------- Editor de recetas propias ---------- */
+  function openRecipeEditor(id) {
+    const existing = id ? state.recipes.find(x => x.id === id) : null;
+    const preSel = plateSelection().map(s => s.id);
+    const r = existing ? { ...existing } : {
+      id: 'r-' + uid(), title: '', intro: '', time: '', serves: '',
+      species: preSel.length === 1 ? preSel : [], ingredients: [], steps: []
+    };
+    const chosen = new Set(r.species);
+    const list = sortedSpecies(true, r.species);
+    const body = `
+      <label class="f"><span>${t('recipe.titleField')}</span><input name="title" value="${esc(r.title)}" required></label>
+      <label class="f"><span>${t('recipe.intro')} <i class="muted">(${t('common.optional')})</i></span><input name="intro" value="${esc(r.intro)}"></label>
+      <div class="row-inline two">
+        <label class="f grow"><span>${t('recipe.timeField')}</span><input name="time" type="number" inputmode="numeric" min="0" value="${esc(r.time)}"></label>
+        <label class="f grow"><span>${t('recipe.servesField')}</span><input name="serves" type="number" inputmode="numeric" min="0" value="${esc(r.serves)}"></label>
+      </div>
+      <div class="f"><span>${t('recipe.species')}</span>
+        <input type="search" id="rSpSearch" placeholder="${t('common.search')}">
+        <ul class="list pick-list compact-list">
+          ${list.map(s => `<li data-q="${esc((s.es + ' ' + s.ca + ' ' + s.sci).toLowerCase())}"><label class="pick-item">
+            <input type="checkbox" value="${esc(s.id)}" ${chosen.has(s.id) ? 'checked' : ''}>
+            <span class="li-title">${esc(spName(s))}</span></label></li>`).join('')}
+        </ul>
+      </div>
+      <label class="f"><span>${t('recipe.ingredients')} <i class="muted">(${t('recipe.ingredientsHint')})</i></span>
+        <textarea name="ingredients" rows="5">${esc((r.ingredients || []).join('\n'))}</textarea></label>
+      <label class="f"><span>${t('recipe.steps')} <i class="muted">(${t('recipe.stepsHint')})</i></span>
+        <textarea name="steps" rows="6">${esc((r.steps || []).join('\n'))}</textarea></label>
+      <p class="err" id="err" hidden></p>`;
+    const foot = `<span class="spacer"></span>
+      <button type="button" class="btn ghost" data-close>${t('common.cancel')}</button>
+      <button type="submit" class="btn primary">${t('common.save')}</button>`;
+    const dlg = openSheet(existing ? t('recipe.edit') : t('recipe.new'), body, foot);
+    const form = $('form', dlg);
+    $('#rSpSearch', dlg).oninput = e => {
+      const q = e.target.value.trim().toLowerCase();
+      $$('.pick-list li', dlg).forEach(li => { li.hidden = q && !li.dataset.q.includes(q); });
+    };
+    form.addEventListener('submit', ev => {
+      ev.preventDefault();
+      const err = $('#err', dlg);
+      const lines = v => v.split('\n').map(x => x.trim()).filter(Boolean);
+      const rec = {
+        id: r.id,
+        title: form.title.value.trim(),
+        intro: form.intro.value.trim(),
+        time: form.time.value === '' ? '' : Math.max(0, Math.round(+form.time.value)),
+        serves: form.serves.value === '' ? '' : Math.max(0, Math.round(+form.serves.value)),
+        species: $$('.pick-list input:checked', dlg).map(b => b.value),
+        ingredients: lines(form.ingredients.value),
+        steps: lines(form.steps.value)
+      };
+      if (!rec.title) { err.textContent = t('recipe.errTitle'); err.hidden = false; return; }
+      if (!rec.species.length) { err.textContent = t('recipe.errSpecies'); err.hidden = false; return; }
+      const idx = state.recipes.findIndex(x => x.id === rec.id);
+      if (idx >= 0) state.recipes[idx] = rec; else state.recipes.push(rec);
+      // que la receta se vea: si ninguno de sus bolets está seleccionado, se añade el primero
+      if (Array.isArray(state.plateSel) && !rec.species.some(s => state.plateSel.includes(s))) state.plateSel = state.plateSel.concat(rec.species[0]);
+      state.plateTab = 'recipes';
+      save(); dlg.close(); toast(t('common.saved')); render();
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Datos de ejemplo: ya no existen; se eliminan los que quedaran         */
+  /* ------------------------------------------------------------------ */
+  function purgeDemo(st) {
+    const isDemo = x => x && (x.demo || String(x.id || '').startsWith('demo-'));
+    let changed = false;
+    // salidas de ejemplo: fuera
+    const outs = st.outings.filter(o => !isDemo(o));
+    if (outs.length !== st.outings.length) { st.outings = outs; changed = true; }
+    // ubicaciones de ejemplo: fuera, salvo las que use alguna salida real (pasan a ser normales)
+    const used = new Set(st.outings.map(o => o.locationId));
+    const locs = [];
+    st.locations.forEach(l => {
+      if (!l.demo) { locs.push(l); return; }   // las conservadas ya no llevan la marca
+      changed = true;
+      if (used.has(l.id)) { const { demo, ...rest } = l; locs.push(rest); }
+    });
+    st.locations = locs;
+    return changed;
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Mapa de salidas (Leaflet + OpenStreetMap, se carga al abrirlo)        */
+  /* ------------------------------------------------------------------ */
+  const LEAFLET = 'https://unpkg.com/leaflet@1.9.4/dist/';
+  let leafletP = null;
+  let mapInstance = null;
+  function loadLeaflet() {
+    if (window.L) return Promise.resolve(window.L);
+    if (leafletP) return leafletP;
+    leafletP = new Promise((resolve, reject) => {
+      const css = document.createElement('link');
+      css.rel = 'stylesheet';
+      css.href = LEAFLET + 'leaflet.css';
+      css.integrity = 'sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=';
+      css.crossOrigin = '';
+      document.head.appendChild(css);
+      const js = document.createElement('script');
+      js.src = LEAFLET + 'leaflet.js';
+      js.integrity = 'sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=';
+      js.crossOrigin = '';
+      js.onload = () => resolve(window.L);
+      js.onerror = () => { leafletP = null; js.remove(); reject(new Error('leaflet')); };
+      document.head.appendChild(js);
+    });
+    return leafletP;
+  }
+  const hasCoords = l => l && l.lat !== '' && l.lng !== '' && l.lat != null && l.lng != null && isFinite(parseFloat(l.lat)) && isFinite(parseFloat(l.lng));
+
+  function renderMapView(box, recs) {
+    const metric = METRICS.includes(state.mapMetric) ? state.mapMetric : 'units';
+    const byLoc = new Map();
+    recs.forEach(r => {
+      if (!byLoc.has(r.locationId)) byLoc.set(r.locationId, { units: 0, kg: 0, outs: new Set(), sp: new Map() });
+      const a = byLoc.get(r.locationId);
+      a.units += r.count; a.kg += r.weight; a.outs.add(r.outingId);
+      a.sp.set(r.speciesId, (a.sp.get(r.speciesId) || 0) + r.count + r.weight);
+    });
+    const val = a => (metric === 'weight' ? a.kg * wFactor() : metric === 'outings' ? a.outs.size : a.units);
+    const rows = [...byLoc.entries()].map(([id, a]) => ({ loc: locationById(id), a, v: val(a) }))
+      .filter(x => x.loc).sort((x, y) => y.v - x.v);
+    const withC = rows.filter(x => hasCoords(x.loc));
+    const noC = rows.length - withC.length;
+    box.innerHTML = `
+      <article class="card pad map-card">
+        <div class="row-inline between map-head">
+          <span class="small muted">${t('dash.mapSize')}</span>
+          <div class="seg tabs3 mini">${METRICS.map(m => `<button class="seg-btn ${metric === m ? 'on' : ''}" data-mm="${m}" type="button">${t('metric.' + m)}</button>`).join('')}</div>
+        </div>
+        <div id="map" class="map" role="region" aria-label="${t('dash.viewMap')}"></div>
+        ${noC ? `<p class="muted small">${t(noC === 1 ? 'dash.mapNoCoords1' : 'dash.mapNoCoords', { n: noC })}</p>` : ''}
+        ${!withC.length ? `<p class="muted small">${t(recs.length ? 'dash.mapEmpty' : 'dash.noData')}</p>` : ''}
+      </article>
+      ${rows.length ? `<article class="card pad"><div class="table-scroll"><table class="data-table">
+        <tr><th>${t('dim.location')}</th><th>${t('metric.units')}</th><th>${t('metric.weight')}</th><th>${t('metric.outings')}</th></tr>
+        ${rows.map(x => `<tr><th>${esc(x.loc.name)}</th><td>${fmtInt(x.a.units)}</td><td>${fmtW(x.a.kg)}</td><td>${fmtInt(x.a.outs.size)}</td></tr>`).join('')}
+      </table></div></article>` : ''}`;
+    $$('[data-mm]', box).forEach(b => b.onclick = () => { state.mapMetric = b.dataset.mm; save(); renderMapView(box, recs); });
+    if (mapInstance) { mapInstance.remove(); mapInstance = null; }
+    const el = $('#map', box);
+    loadLeaflet().then(L => {
+      if (!el.isConnected) return;
+      const map = mapInstance = L.map(el);
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+        maxZoom: 18,
+        attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>'
+      }).addTo(map);
+      const max = Math.max(1e-9, ...withC.map(x => x.v));
+      const color = palette()[0];
+      const pts = [];
+      withC.forEach(x => {   // de mayor a menor: los pequeños quedan encima
+        const ll = [parseFloat(x.loc.lat), parseFloat(x.loc.lng)];
+        pts.push(ll);
+        const top = [...x.a.sp.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([id]) => esc(spName(speciesById(id)))).join(', ');
+        L.circleMarker(ll, { radius: 7 + 20 * Math.sqrt(x.v / max), color: '#ffffff', weight: 2, fillColor: color, fillOpacity: 0.72 })
+          .addTo(map)
+          .bindTooltip(esc(x.loc.name))
+          .bindPopup(`<b>${esc(x.loc.name)}</b>${x.loc.area ? `<br>${esc(x.loc.area)}` : ''}
+            <br>${fmtInt(x.a.units)} ${t('records.units')} · ${fmtW(x.a.kg)} · ${t(x.a.outs.size === 1 ? 'records.count1' : 'records.count', { n: x.a.outs.size })}
+            ${top ? `<br><small>${top}</small>` : ''}`);
+      });
+      if (pts.length === 1) map.setView(pts[0], 12);
+      else if (pts.length) map.fitBounds(pts, { padding: [30, 30], maxZoom: 13 });
+      else map.setView([40.4, -3.7], 5);
+    }).catch(() => { el.classList.add('map-err'); el.innerHTML = `<p class="muted">${t('dash.mapLoadErr')}</p>`; });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Importar ubicaciones: KML/KMZ (Google My Maps, Earth), GPX, GeoJSON, CSV */
+  /* ------------------------------------------------------------------ */
+  const normKey = str => String(str || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').trim();
+  function centroid(pts) {
+    if (!pts.length) return null;
+    return [pts.reduce((a, p) => a + p[0], 0) / pts.length, pts.reduce((a, p) => a + p[1], 0) / pts.length];
+  }
+  function childText(el, tag) {
+    for (const c of el.children) if (c.localName === tag) return c.textContent.trim();
+    return '';
+  }
+  function parseXML(text) {
+    const doc = new DOMParser().parseFromString(text, 'application/xml');
+    if (doc.getElementsByTagName('parsererror').length) throw new Error('xml');
+    return doc;
+  }
+  function parseKML(text) {
+    const doc = parseXML(text);
+    return [...doc.getElementsByTagNameNS('*', 'Placemark')].map(pm => {
+      const pts = [];
+      [...pm.getElementsByTagNameNS('*', 'coordinates')].forEach(c => c.textContent.trim().split(/\s+/).forEach(tup => {
+        const [lng, lat] = tup.split(',').map(Number);
+        if (isFinite(lat) && isFinite(lng)) pts.push([lat, lng]);
+      }));
+      let folder = pm.parentElement;
+      while (folder && folder.localName !== 'Folder') folder = folder.parentElement;
+      return { name: childText(pm, 'name'), area: folder ? childText(folder, 'name') : '', c: centroid(pts) };
+    });
+  }
+  function parseGPX(text) {
+    const doc = parseXML(text);
+    return [...doc.getElementsByTagNameNS('*', 'wpt'), ...doc.getElementsByTagNameNS('*', 'rtept')].map(w => ({
+      name: childText(w, 'name'), area: '', c: [parseFloat(w.getAttribute('lat')), parseFloat(w.getAttribute('lon'))]
+    }));
+  }
+  function parseGeoJSON(text) {
+    const j = JSON.parse(text);
+    const feats = j.type === 'FeatureCollection' ? j.features : j.type === 'Feature' ? [j] : [{ geometry: j, properties: {} }];
+    const flat = (co, out) => { if (typeof co[0] === 'number') out.push([co[1], co[0]]); else co.forEach(x => flat(x, out)); return out; };
+    return (feats || []).filter(f => f && f.geometry).map(f => {
+      const p = f.properties || {};
+      const pick = keys => { for (const k of Object.keys(p)) if (keys.includes(normKey(k))) return String(p[k] == null ? '' : p[k]); return ''; };
+      const g = f.geometry;
+      const pts = g.type === 'GeometryCollection' ? g.geometries.flatMap(x => flat(x.coordinates || [], [])) : flat(g.coordinates || [], []);
+      return { name: pick(['name', 'nom', 'nombre', 'title', 'titol', 'titulo']), area: pick(['area', 'zona', 'comarca', 'region']), c: centroid(pts) };
+    });
+  }
+  function parseCSV(text) {
+    text = text.replace(/^﻿/, '');
+    const first = text.split(/\r?\n/)[0] || '';
+    const delim = [';', '\t', ','].map(d => [d, first.split(d).length]).sort((a, b) => b[1] - a[1])[0][0];
+    const rows = [];
+    let row = [], cell = '', q = false;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (q) {
+        if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; } else cell += ch;
+      } else if (ch === '"') q = true;
+      else if (ch === delim) { row.push(cell); cell = ''; }
+      else if (ch === '\n' || ch === '\r') { if (ch === '\r' && text[i + 1] === '\n') i++; row.push(cell); rows.push(row); row = []; cell = ''; }
+      else cell += ch;
+    }
+    if (cell || row.length) { row.push(cell); rows.push(row); }
+    const head = (rows.shift() || []).map(normKey);
+    const idx = keys => head.findIndex(h => keys.includes(h));
+    const iN = idx(['name', 'nom', 'nombre', 'ubicacio', 'ubicacion', 'lloc', 'lugar', 'title']);
+    const iLat = idx(['lat', 'latitude', 'latitud']);
+    const iLng = idx(['lon', 'lng', 'long', 'longitude', 'longitud']);
+    const iA = idx(['area', 'zona', 'comarca', 'region']);
+    if (iLat < 0 || iLng < 0) throw new Error('csv');
+    const num = v => parseFloat(String(v || '').trim().replace(',', '.'));
+    return rows.filter(r => r.length > 1).map(r => ({
+      name: iN >= 0 ? (r[iN] || '').trim() : '', area: iA >= 0 ? (r[iA] || '').trim() : '', c: [num(r[iLat]), num(r[iLng])]
+    }));
+  }
+  // KMZ = ZIP con un .kml dentro (Google My Maps lo exporta así por defecto)
+  async function kmzToText(buf) {
+    const dv = new DataView(buf);
+    let e = buf.byteLength - 22;
+    while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
+    if (e < 0) throw new Error('zip');
+    const count = dv.getUint16(e + 10, true);
+    let p = dv.getUint32(e + 16, true);
+    for (let i = 0; i < count; i++) {
+      const method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true);
+      const nlen = dv.getUint16(p + 28, true), xlen = dv.getUint16(p + 30, true), clen = dv.getUint16(p + 32, true);
+      const off = dv.getUint32(p + 42, true);
+      const name = new TextDecoder().decode(new Uint8Array(buf, p + 46, nlen));
+      p += 46 + nlen + xlen + clen;
+      if (!/\.kml$/i.test(name)) continue;
+      const start = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true);
+      const data = new Uint8Array(buf, start, csize);
+      if (method === 0) return new TextDecoder().decode(data);
+      const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+      return await new Response(stream).text();
+    }
+    throw new Error('nokml');
+  }
+  function parseLocationsText(fileName, text) {
+    const ext = fileName.toLowerCase().split('.').pop();
+    const head = text.trim().slice(0, 400);
+    if (ext === 'kml' || head.includes('<kml')) return parseKML(text);
+    if (ext === 'gpx' || head.includes('<gpx')) return parseGPX(text);
+    if (ext === 'geojson' || ext === 'json' || head.startsWith('{')) return parseGeoJSON(text);
+    return parseCSV(text);
+  }
+
+  async function importLocationsFile(file) {
+    if (!file) return;
+    let list;
+    try {
+      const isKmz = /\.kmz$/i.test(file.name);
+      const text = isKmz ? await kmzToText(await file.arrayBuffer()) : await file.text();
+      list = parseLocationsText(isKmz ? 'x.kml' : file.name, text);
+    } catch (e) { toast(t('import.err')); return; }
+    list = list
+      .filter(x => x.c && isFinite(x.c[0]) && isFinite(x.c[1]) && Math.abs(x.c[0]) <= 90 && Math.abs(x.c[1]) <= 180)
+      .map((x, i) => ({ name: (x.name || '').trim() || t('import.unnamed', { n: i + 1 }), area: (x.area || '').trim(), lat: x.c[0].toFixed(5), lng: x.c[1].toFixed(5) }));
+    if (!list.length) { toast(t('import.none')); return; }
+    const existing = new Set(state.locations.map(l => normKey(l.name)));
+    const body = `
+      <p>${t('import.found', { n: list.length })}</p>
+      <label class="f"><span>${t('import.area')} <i class="muted">(${t('common.optional')})</i></span>
+        <input id="impArea" placeholder="${t('location.areaPh')}"></label>
+      <ul class="list pick-list">
+        ${list.map((x, i) => {
+          const dup = existing.has(normKey(x.name));
+          return `<li><label class="pick-item">
+            <input type="checkbox" value="${i}" ${dup ? '' : 'checked'}>
+            <span class="li-main"><span class="li-title">${esc(x.name)}${dup ? ` <span class="badge">${t('import.exists')}</span>` : ''}</span>
+              <span class="li-sub">${x.area ? esc(x.area) + ' · ' : ''}${x.lat}, ${x.lng}</span></span>
+          </label></li>`;
+        }).join('')}
+      </ul>`;
+    const foot = `<span class="spacer"></span>
+      <button type="button" class="btn ghost" data-close>${t('common.cancel')}</button>
+      <button type="submit" class="btn primary">${t('import.btn')}</button>`;
+    const dlg = openSheet(t('import.title'), body, foot);
+    $('form', dlg).addEventListener('submit', ev => {
+      ev.preventDefault();
+      const fallbackArea = $('#impArea', dlg).value.trim();
+      const chosen = $$('.pick-list input:checked', dlg).map(b => list[+b.value]);
+      chosen.forEach(x => state.locations.push({ id: uid(), name: x.name, area: x.area || fallbackArea, lat: x.lat, lng: x.lng }));
+      save(); dlg.close(); toast(t('import.done', { n: chosen.length })); render();
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Compartir con amigos (solo lectura)                                  */
+  /* ------------------------------------------------------------------ */
+  const personName = p => (p && (p.name || p.email)) || '?';
+  const noLocLabel = () => (viewing && !viewing.locations ? t('share.privateLoc') : t('common.noLocation'));
+
+  function peopleChipsHTML() {
+    if (mode !== 'cloud' || !sharedWithMe.length) return '';
+    return `<div class="chips people" role="tablist" aria-label="${t('share.title')}">
+      <button class="chip ${!viewing ? 'on' : ''}" data-person="" type="button">👤 ${t('share.me')}</button>
+      ${sharedWithMe.map(f => `<button class="chip ${viewing && viewing.uid === f.uid ? 'on' : ''}" data-person="${esc(f.uid)}" type="button">${esc(personName(f))}</button>`).join('')}
+    </div>
+    ${viewing ? `<p class="muted small readonly-note">👀 ${t('share.viewing', { n: esc(personName(viewing)) })} · ${t('share.readOnly')}${!viewing.locations ? ' · ' + t('share.noLocAccess') : ''}</p>` : ''}`;
+  }
+  function wirePeople(root) {
+    $$('[data-person]', root).forEach(b => b.onclick = () => {
+      const id = b.dataset.person;
+      if (!id) exitFriendView();
+      else { const f = sharedWithMe.find(x => x.uid === id); if (f) viewFriend(f); }
+    });
+  }
+
+  async function viewFriend(f) {
+    toast(t('share.loading'));
+    let d;
+    try { d = await cloud.readFriend(f.uid, f.locations); }
+    catch (e) { console.error(e); toast(t('share.loadErr')); return; }
+    if (mode !== 'cloud') return;
+    if (!viewing) ownState = state;
+    const stored = new Map(d.species.map(x => [x.id, x]));
+    const species = PREDEFINED_SPECIES.map(x => stored.get(x.id) || { ...x, builtin: true, hidden: false });
+    d.species.forEach(x => { if (!PREDEFINED_SPECIES.some(p => p.id === x.id)) species.push(x); });
+    viewing = { ...f };
+    // mis preferencias (idioma, gráficos, temporadas...) con los datos del amigo
+    state = {
+      ...ownState,
+      outings: d.outings, locations: d.locations, species,
+      widgets: ownState.widgets.map(w => ({ ...w })),
+      dash: { ...ownState.dash, location: '', species: '' },
+      recYear: '',
+      tab: ['records', 'dashboard'].includes(ownState.tab) ? ownState.tab : 'records'
+    };
+    render();
+    window.scrollTo(0, 0);
+  }
+  function exitFriendView() {
+    if (!viewing) return;
+    const tab = state.tab;
+    state = ownState;
+    state.tab = tab;
+    ownState = null;
+    viewing = null;
+    render();
+  }
+
+  function openOutingReadOnly(id) {
+    const o = state.outings.find(x => x.id === id);
+    if (!o) return;
+    const loc = locationById(o.locationId);
+    const body = `
+      <p class="muted">${esc(personName(viewing))} · ${t('share.readOnly')}</p>
+      <h4>${t('outing.location')}</h4>
+      <p>${esc(loc ? loc.name : noLocLabel())}${loc && loc.area ? ` <span class="muted">· ${esc(loc.area)}</span>` : ''}</p>
+      <h4>${t('outing.species')}</h4>
+      <ul class="ingredients">${o.items.map(i => `<li>${esc(spName(speciesById(i.speciesId)))}${i.count ? ` — ${fmtInt(i.count)} ${t('records.units')}` : ''}${i.weight ? ` — ${fmtW(i.weight)}` : ''}</li>`).join('')}</ul>
+      ${o.notes ? `<h4>${t('outing.notes')}</h4><p>${esc(o.notes)}</p>` : ''}`;
+    openSheet(fmtDate(o.date), body, `<span class="spacer"></span><button type="button" class="btn primary" data-close>${t('common.close')}</button>`);
+  }
+
+  function shareErr(e) {
+    const c = (e && e.code) || '';
+    if (c === 'share/not-found') return t('share.errNotFound');
+    if (c === 'share/self') return t('share.errSelf');
+    return t('share.err') + (c ? ` (${c})` : '');
+  }
+  function shareSectionHTML() {
+    if (!cloud || !cloud.watchShares) return '';
+    const verified = cloud.emailVerified();
+    return `
+      <section class="card pad share">
+        <h3>${t('share.title')}</h3>
+        ${verified ? '' : `<div class="banner col"><p>${t('share.verifyNeeded')}</p>
+          <div class="row-inline"><button class="btn small primary" id="sendVerify" type="button">${t('share.sendVerify')}</button>
+          <button class="btn small ghost" id="checkVerify" type="button">${t('share.checkVerify')}</button></div></div>`}
+        <h4>${t('share.mine')}</h4>
+        ${myViewers.length ? `<ul class="list">${myViewers.map(f => `
+          <li class="share-row">
+            <span class="li-main"><span class="li-title">${esc(personName(f))}</span>${f.name && f.email ? `<span class="li-sub">${esc(f.email)}</span>` : ''}</span>
+            <label class="check small"><input type="checkbox" data-locacc="${esc(f.uid)}" ${f.locations ? 'checked' : ''}> ${t('share.locations')}</label>
+            <button class="icon-btn" data-unshare="${esc(f.uid)}" type="button" aria-label="${t('common.delete')}"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 11v6M14 11v6M6 7l1 12h10l1-12M9 7V4h6v3"/></svg></button>
+          </li>`).join('')}</ul>` : `<p class="muted small">${t('share.noneMine')}</p>`}
+        <div class="row-inline share-add">
+          <input type="email" id="shareEmail" inputmode="email" autocomplete="off" placeholder="${t('share.emailPh')}">
+          <button class="btn primary" id="shareAdd" type="button">${t('share.add')}</button>
+        </div>
+        <p class="muted small">${t('share.hint')}</p>
+        <h4>${t('share.withMe')}</h4>
+        ${sharedWithMe.length ? `<ul class="list">${sharedWithMe.map(f => `
+          <li class="share-row">
+            <span class="li-main"><span class="li-title">${esc(personName(f))}</span><span class="li-sub">${f.locations ? t('share.withLocations') : t('share.noLocAccess')}</span></span>
+            <button class="btn small ghost" data-viewfriend="${esc(f.uid)}" type="button">${t('share.view')}</button>
+          </li>`).join('')}</ul>` : `<p class="muted small">${t('share.noneWithMe')}</p>`}
+      </section>`;
+  }
+  function wireShareSection(v) {
+    if (!$('.share', v)) return;
+    const busy = (btn, on) => { if (btn) btn.disabled = on; };
+    if ($('#sendVerify', v)) $('#sendVerify', v).onclick = async () => {
+      try { await cloud.sendVerification(); toast(t('share.verifySent')); } catch (e) { toast(shareErr(e)); }
+    };
+    if ($('#checkVerify', v)) $('#checkVerify', v).onclick = async () => {
+      try { const ok = await cloud.refreshVerification(); toast(t(ok ? 'share.verifiedOk' : 'share.notVerified')); if (ok) render(); }
+      catch (e) { toast(shareErr(e)); }
+    };
+    $('#shareAdd', v).onclick = async e => {
+      const email = $('#shareEmail', v).value.trim();
+      if (!email) return;
+      busy(e.target, true);
+      try { const f = await cloud.addViewer(email); toast(t('share.added', { n: f.name || email })); $('#shareEmail', v).value = ''; }
+      catch (err) { toast(shareErr(err)); }
+      busy(e.target, false);
+    };
+    $$('[data-unshare]', v).forEach(b => b.onclick = async () => {
+      const f = myViewers.find(x => x.uid === b.dataset.unshare);
+      if (!f || !confirmBox(t('share.unshareConfirm', { n: personName(f) }))) return;
+      try { await cloud.removeViewer(f.uid); toast(t('share.removed', { n: personName(f) })); } catch (e) { toast(shareErr(e)); }
+    });
+    $$('[data-locacc]', v).forEach(c => c.onchange = async () => {
+      try { await cloud.setLocationAccess(c.dataset.locacc, c.checked); toast(t('common.saved')); }
+      catch (e) { c.checked = !c.checked; toast(shareErr(e)); }
+    });
+    $$('[data-viewfriend]', v).forEach(b => b.onclick = () => {
+      const f = sharedWithMe.find(x => x.uid === b.dataset.viewfriend);
+      if (f) { state.tab = 'records'; viewFriend(f); }
+    });
   }
 
   /* ------------------------------------------------------------------ */
@@ -1465,9 +2067,11 @@
     setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
   }
   function exportJSON() {
-    const data = { app: 'setas-bolets', version: APP_VERSION, exported: new Date().toISOString(),
-      species: state.species, locations: state.locations, outings: state.outings, widgets: state.widgets };
-    download(`setas-bolets-${todayISO()}.json`, JSON.stringify(data, null, 2), 'application/json');
+    state.lastBackup = Date.now();
+    save();
+    const data = { app: 'gulets', version: APP_VERSION, exported: new Date().toISOString(),
+      species: state.species, locations: state.locations, outings: state.outings, widgets: state.widgets, recipes: state.recipes };
+    download(`gulets-${todayISO()}.json`, JSON.stringify(data, null, 2), 'application/json');
   }
   function exportCSV() {
     const dec = v => String(v).replace('.', ',');
@@ -1483,7 +2087,7 @@
         lines.push([o.date, l ? l.name : '', l ? l.area : '', spName(s), s ? s.sci : '', it.count || 0, dec(+((it.weight || 0) * wFactor()).toFixed(3)), o.notes].map(q).join(';'));
       });
     });
-    download(`setas-bolets-${todayISO()}.csv`, '﻿' + lines.join('\r\n'), 'text/csv;charset=utf-8');
+    download(`gulets-${todayISO()}.csv`, '﻿' + lines.join('\r\n'), 'text/csv;charset=utf-8');
   }
   function importJSON(file) {
     if (!file) return;
@@ -1493,65 +2097,11 @@
         const d = JSON.parse(reader.result);
         if (!d || !Array.isArray(d.outings) || !Array.isArray(d.locations)) throw new Error('bad');
         if (!confirmBox(t('settings.importConfirm'))) return;
-        state = normalize({ ...state, species: d.species, locations: d.locations, outings: d.outings, widgets: d.widgets || state.widgets });
+        state = normalize({ ...state, species: d.species, locations: d.locations, outings: d.outings, widgets: d.widgets || state.widgets, recipes: d.recipes || state.recipes });
         save(); toast(t('settings.importOk')); render();
       } catch (e) { toast(t('settings.importErr')); }
     };
     reader.readAsText(file);
-  }
-
-  /* ------------------------------------------------------------------ */
-  /* Datos de ejemplo                                                     */
-  /* ------------------------------------------------------------------ */
-  function loadDemo() {
-    let seed = 42;
-    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-    const pick = arr => arr[Math.floor(rnd() * arr.length)];
-    const locs = [
-      { name: 'Pineda de Lladurs', area: 'Solsonès', lat: '42.0560', lng: '1.5070' },
-      { name: 'Bosc del Montseny', area: 'Vallès Oriental', lat: '41.7700', lng: '2.4000' },
-      { name: 'Prats de Cerdanya', area: 'Cerdanya', lat: '42.4200', lng: '1.9000' },
-      { name: 'Fageda d’en Jordà', area: 'Garrotxa', lat: '42.1420', lng: '2.5150' },
-      { name: 'Pinar de Navaleno', area: 'Soria', lat: '41.8330', lng: '-3.0000' }
-    ].map(l => ({ ...l, id: 'demo-' + uid(), demo: true }));
-    const bySeason = {
-      spring: ['calocybe-gambosa', 'morchella-esculenta', 'hygrophorus-marzuolus', 'marasmius-oreades', 'pleurotus-eryngii'],
-      summer: ['boletus-reticulatus', 'cantharellus-cibarius', 'amanita-caesarea', 'russula-virescens'],
-      autumn: ['lactarius-sanguifluus', 'lactarius-deliciosus', 'boletus-edulis', 'boletus-pinophilus', 'cantharellus-cibarius', 'tricholoma-terreum', 'hydnum-repandum', 'macrolepiota-procera', 'boletus-aereus', 'craterellus-cornucopioides'],
-      winter: ['craterellus-lutescens', 'hygrophorus-latitabundus', 'tricholoma-portentosum', 'craterellus-cornucopioides', 'lepista-nuda']
-    };
-    const monthsWeight = [1, 1, 2, 3, 4, 2, 1, 1, 6, 12, 10, 4]; // ene..dic
-    const outs = [];
-    for (let year = 2023; year <= 2026; year++) {
-      for (let m = 1; m <= 12; m++) {
-        if (year === 2026 && m > 11) break;
-        const n = Math.round(monthsWeight[m - 1] * (0.3 + rnd() * 0.7) * (year === 2025 ? 1.3 : 1));
-        for (let k = 0; k < n; k++) {
-          const day = 1 + Math.floor(rnd() * 28);
-          const season = seasonOf(m);
-          const loc = season === 'autumn' ? pick(locs) : pick(locs.slice(0, 4));
-          const nsp = 1 + Math.floor(rnd() * 3);
-          const items = [];
-          for (let s = 0; s < nsp; s++) {
-            const sp = pick(bySeason[season]);
-            if (items.some(i => i.speciesId === sp)) continue;
-            const count = 1 + Math.floor(rnd() * (season === 'autumn' ? 30 : 12));
-            items.push({ speciesId: sp, count, weight: +(count * (0.04 + rnd() * 0.12)).toFixed(2) });
-          }
-          outs.push({ id: 'demo-' + uid(), demo: true, date: `${year}-${String(m).padStart(2, '0')}-${String(day).padStart(2, '0')}`, locationId: loc.id, notes: '', items });
-        }
-      }
-    }
-    state.locations.push(...locs);
-    state.outings.push(...outs);
-    save();
-  }
-  function removeDemo() {
-    state.outings = state.outings.filter(o => !o.demo);
-    const usedLoc = new Set(state.outings.map(o => o.locationId));
-    state.locations = state.locations.filter(l => !l.demo || usedLoc.has(l.id));
-    state.dash = { year: '', season: '', location: '', species: '' };
-    save();
   }
 
   /* ------------------------------------------------------------------ */
@@ -1581,17 +2131,48 @@
 
   /* API usada por js/cloud.js para arrancar la app en el modo adecuado */
   let syncErrShown = false;
+  let syncFailed = false;
+  let syncState = 'synced';
+  let retryT = null;
+  const SYNC_ICONS = {
+    synced: '<path d="M7 18a4 4 0 0 1-.6-8 6 6 0 0 1 11.4 1.5A3.5 3.5 0 0 1 17.5 18z"/><path d="M9.5 13.5l2 2 3.5-3.5"/>',
+    pending: '<path d="M7 18a4 4 0 0 1-.6-8 6 6 0 0 1 11.4 1.5A3.5 3.5 0 0 1 17.5 18z"/><path d="M12 16v-5M10 13l2-2 2 2"/>',
+    error: '<path d="M7 18a4 4 0 0 1-.6-8 6 6 0 0 1 11.4 1.5A3.5 3.5 0 0 1 17.5 18z"/><path d="M12 11v2.5M12 15.5v.01"/>'
+  };
+  function syncText() { return t('sync.' + syncState); }
+  function updateSyncIcon() {
+    const b = document.getElementById('syncBtn');
+    if (!b) return;
+    b.hidden = mode !== 'cloud';
+    b.className = 'sync-btn sync-' + syncState;
+    b.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${SYNC_ICONS[syncState] || SYNC_ICONS.synced}</svg>`;
+    b.title = syncText();
+    b.setAttribute('aria-label', syncText());
+  }
+  $('#syncBtn').onclick = () => toast(syncText());
+
+  /* Pide al navegador que no borre los datos de la app aunque le falte espacio */
+  let storagePersisted = null;
+  if (navigator.storage && navigator.storage.persist) {
+    navigator.storage.persisted()
+      .then(p => p || navigator.storage.persist())
+      .then(p => { storagePersisted = !!p; if ((mode === 'local' || mode === 'cloud') && state.tab === 'settings') render(); })
+      .catch(() => {});
+  }
+
   window.App = {
     loading() { mode = 'loading'; render(); },
     startLocal() {
       mode = 'local';
       state = normalize(readLocal(STORE_KEY) || {});
+      if (purgeDemo(state)) save();
       render();
     },
     showLogin(api) {
       mode = 'login';
       cloud = api;
       user = null;
+      viewing = null; ownState = null; myViewers = []; sharedWithMe = [];
       document.querySelectorAll('dialog').forEach(d => d.close());
       render();
     },
@@ -1601,14 +2182,45 @@
       mode = 'loading';
       render();
       api.subscribe(onCloudData);
+      if (api.watchShares) api.watchShares(
+        list => { myViewers = list; if (mode === 'cloud' && state.tab === 'settings' && !viewing) render(); },
+        list => {
+          sharedWithMe = list;
+          if (viewing) {
+            const still = list.find(f => f.uid === viewing.uid);
+            if (!still) { exitFriendView(); return; }
+            if (still.locations !== viewing.locations) { viewFriend(still); return; }
+          }
+          if (mode === 'cloud' && ['records', 'dashboard', 'settings'].includes(state.tab)) render();
+        });
     },
     fatal(msg) { mode = 'error'; fatalMsg = msg; render(); },
+    syncStatus(s) {
+      syncState = s;
+      updateSyncIcon();
+      const el = document.getElementById('syncText');
+      if (el) el.textContent = syncText();
+    },
+    syncOk() {
+      if (!syncFailed) return;
+      syncFailed = false;
+      syncErrShown = false;
+      clearTimeout(retryT);
+      if (user) localStorage.removeItem(unsyncedKey());
+    },
     syncError(e) {
-      if (syncErrShown) return;
-      syncErrShown = true;
-      toast(t('auth.syncError') + (e && e.code ? ` (${e.code})` : ''));
+      syncFailed = true;
+      // copia local de seguridad de lo que no se ha podido guardar, hasta que se confirme
+      if (user && mode === 'cloud') { try { localStorage.setItem(unsyncedKey(), JSON.stringify(toCloud(state))); } catch (err) { /* lleno */ } }
+      if (!syncErrShown) { syncErrShown = true; toast(t('sync.error') + (e && e.code ? ` (${e.code})` : '')); }
+      clearTimeout(retryT);
+      retryT = setTimeout(retrySync, 30000);
     }
   };
+  function retrySync() {
+    if (mode === 'cloud' && syncFailed) cloud.write(toCloud(state));
+  }
+  window.addEventListener('online', retrySync);
   state = defaultState();
   render(); // pantalla de carga hasta que cloud.js decida el modo
 

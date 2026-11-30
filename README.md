@@ -1,4 +1,4 @@
-# Setas · Bolets 🍄
+# Gulets 🍄
 
 Aplicación para registrar las setas recogidas (especie, cantidad, fecha y ubicación) y verlas en un panel de gráficos.
 Aplicació per registrar els bolets collits (espècie, quantitat, data i ubicació) i veure'ls en un tauler de gràfics.
@@ -7,20 +7,34 @@ Aplicació per registrar els bolets collits (espècie, quantitat, data i ubicaci
 - **Funciona en Android y en el portátil**: es una PWA (app web instalable). Funciona sin conexión.
 - **37 especies predefinidas** habituales en España, con nombre en castellano, catalán y científico. Se pueden editar, ocultar y añadir nuevas.
 - **Ubicaciones propias** con zona/comarca y coordenadas GPS opcionales.
+- **Importar ubicaciones** desde Google My Maps o Google Earth (KML/KMZ), GPS (GPX), GeoJSON o CSV.
+- **Mapa de salidas** (OpenStreetMap) con los mismos filtros del panel: año, temporada, mes, ubicación y especie.
 - **Panel** con filtros (año, estación, ubicación, especie), indicadores y gráficos predefinidos
   (por especie, ubicación, estación, mes, año). Se pueden añadir gráficos propios:
   columnas, barras, donut, circular o líneas, agrupando por especie, ubicación, zona, estación,
   temporada (sep–ago), mes, año o comestibilidad, con desglose opcional (barras apiladas).
 - **Ficha de cada especie** con foto y descripción de Wikipedia, meses de temporada y avisos de confusiones peligrosas.
-- **Al Plat**: propiedades culinarias y nutricionales, y recetas por tipo de seta, mostrando solo las setas seleccionadas
+- **Al Plat**: propiedades culinarias y nutricionales, y recetas por tipo de seta (también recetas propias), mostrando solo las setas seleccionadas
   (por defecto, las que has recogido).
-- **Ajustes**: unidad de peso (kg o g), meses de cada estación del año y mes de inicio de la temporada micológica.
+- **Ajustes**: unidad de peso (kg o g) y temporadas personalizadas (nombre, mes de inicio y de fin).
 - **Cuentas de usuario** (opcional, con Firebase): cada usuario tiene sus datos en la nube, sincronizados entre
   el móvil y el portátil y disponibles sin conexión. Ver [FIREBASE.md](FIREBASE.md).
+- **Compartir con amigos** (con cuenta): cada usuario elige con quién comparte sus datos, en solo lectura, y si
+  pueden ver sus ubicaciones exactas. Los amigos aparecen como pestañas «Yo · Anna · …» en Salidas y Panel.
 - **Copias de seguridad**: exportar/importar JSON y exportar CSV para Excel.
 
 > Sin Firebase configurado, los datos se guardan solo en el navegador de cada dispositivo. Para pasarlos entre
 > el móvil y el portátil usa *Ajustes → Exportar copia* e *Importar copia*.
+
+## Seguridad de los datos
+
+- **Con cuenta**: cada usuario solo puede leer y escribir sus datos (reglas de Firestore). Los cambios se guardan
+  primero en el dispositivo y se suben solos; sin conexión quedan pendientes y se suben al recuperarla, aunque se cierre la app.
+  Si un envío falla, la app guarda una copia local, lo reintenta y lo recupera al volver a abrirla.
+  El icono de la nube indica el estado: guardado, pendiente o error. Al cerrar sesión con cambios pendientes, avisa.
+- **Al entrar por primera vez** en un dispositivo con datos guardados sin cuenta, la app ofrece añadirlos a la cuenta
+  (sin duplicar). También se puede hacer después desde *Ajustes*.
+- **Sin cuenta**: la app pide almacenamiento persistente al navegador y recuerda hacer una copia de seguridad cada 30 días.
 
 ## Probar en local
 

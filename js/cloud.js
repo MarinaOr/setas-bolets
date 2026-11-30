@@ -3,16 +3,24 @@
  * Si js/firebase-config.js no tiene configuración, la app funciona en modo local.
  *
  * Estructura en Firestore (cada usuario solo puede leer/escribir lo suyo, ver firestore.rules):
- *   users/{uid}                    preferencias (idioma, tema, unidad de peso, gráficos)
+ *   users/{uid}                    preferencias (idioma, tema, unidad de peso, gráficos, temporadas…)
  *   users/{uid}/outings/{id}       salidas
  *   users/{uid}/locations/{id}     ubicaciones
  *   users/{uid}/species/{id}       especies propias o editadas
+ *   users/{uid}/recipes/{id}       recetas propias
+ *
+ * Garantías para no perder datos:
+ *   - Caché persistente de Firestore: los cambios hechos sin conexión se guardan en el
+ *     dispositivo y se suben solos al recuperar la conexión (también tras cerrar la app).
+ *   - Si una escritura falla, se deshace el registro de "ya enviado" para que se vuelva a
+ *     enviar, y la app guarda una copia local de los cambios hasta que se confirmen.
+ *   - El estado (guardado / pendiente / error) se comunica a la app con App.syncStatus().
  */
 import { FIREBASE_CONFIG } from './firebase-config.js';
 
 const SDK = 'https://www.gstatic.com/firebasejs/11.10.0/';
 const App = window.App;
-const COLS = ['outings', 'locations', 'species'];
+const COLS = ['outings', 'locations', 'species', 'recipes'];
 
 function stable(v) {
   if (Array.isArray(v)) return '[' + v.map(stable).join(',') + ']';
@@ -48,6 +56,9 @@ async function start() {
     signUp: async (name, email, pw) => {
       const cred = await A.createUserWithEmailAndPassword(auth, email, pw);
       if (name) await A.updateProfile(cred.user, { displayName: name });
+      // verificar el correo es necesario para que los amigos puedan compartir con esta cuenta
+      auth.languageCode = document.documentElement.lang || 'es';
+      A.sendEmailVerification(cred.user).catch(e => console.warn(e));
       return cred;
     },
     google: () => A.signInWithPopup(auth, new A.GoogleAuthProvider()),
@@ -62,61 +73,186 @@ async function start() {
     if (!u) { App.showLogin(authApi); return; }
     App.signedIn(
       { uid: u.uid, email: u.email || '', name: u.displayName || '' },
-      { ...authApi, ...dataApi(u.uid) }
+      { ...authApi, ...dataApi(u.uid), ...shareApi(u) }
     );
   });
 
+  /*
+   * Compartir con amigos (solo lectura):
+   *   shares/{yo}                 { ownerName, ownerEmail, viewers: [uid], locViewers: [uid] }
+   *   users/{yo}/private/shares   { people: { uid: { name, email } } }   (solo lo veo yo)
+   *   emails/{correo}             { uid, name }   directorio de correos verificados
+   */
+  function shareApi(u) {
+    const me = u.uid;
+    const shareRef = F.doc(db, 'shares', me);
+    const infoRef = F.doc(db, 'users', me, 'private', 'shares');
+    const emailId = e => String(e || '').trim().toLowerCase();
+    async function registerEmail() {
+      if (!u.email || !u.emailVerified) return;
+      try { await F.setDoc(F.doc(db, 'emails', emailId(u.email)), { uid: me, name: u.displayName || '' }); }
+      catch (e) { console.warn(e); }
+    }
+    registerEmail();
+
+    return {
+      emailVerified: () => !!u.emailVerified,
+      sendVerification: () => { auth.languageCode = document.documentElement.lang || 'es'; return A.sendEmailVerification(u); },
+      async refreshVerification() {
+        await u.reload();
+        await u.getIdToken(true);   // el token debe incluir email_verified para las reglas
+        if (u.emailVerified) await registerEmail();
+        return !!u.emailVerified;
+      },
+
+      watchShares(onMine, onWithMe) {
+        let mine = { viewers: [], locViewers: [] };
+        let info = {};
+        const emitMine = () => onMine((mine.viewers || []).map(id => ({
+          uid: id, name: (info[id] || {}).name || '', email: (info[id] || {}).email || '',
+          locations: (mine.locViewers || []).includes(id)
+        })));
+        unsubs.push(F.onSnapshot(shareRef, s => { mine = s.exists() ? s.data() : { viewers: [], locViewers: [] }; emitMine(); }, e => console.warn(e)));
+        unsubs.push(F.onSnapshot(infoRef, s => { info = s.exists() ? (s.data().people || {}) : {}; emitMine(); }, e => console.warn(e)));
+        unsubs.push(F.onSnapshot(F.query(F.collection(db, 'shares'), F.where('viewers', 'array-contains', me)), qs => {
+          onWithMe(qs.docs.map(d => {
+            const x = d.data();
+            return { uid: d.id, name: x.ownerName || '', email: x.ownerEmail || '', locations: (x.locViewers || []).includes(me) };
+          }));
+        }, e => console.warn(e)));
+      },
+
+      async addViewer(email) {
+        const id = emailId(email);
+        if (!id || id === emailId(u.email)) throw { code: 'share/self' };
+        const found = await F.getDoc(F.doc(db, 'emails', id));
+        if (!found.exists()) throw { code: 'share/not-found' };
+        const fid = found.data().uid;
+        if (fid === me) throw { code: 'share/self' };
+        const cur = await F.getDoc(shareRef);
+        if (!cur.exists()) {
+          await F.setDoc(shareRef, { ownerName: u.displayName || '', ownerEmail: u.email || '', viewers: [fid], locViewers: [] });
+        } else {
+          await F.updateDoc(shareRef, { ownerName: u.displayName || '', ownerEmail: u.email || '', viewers: F.arrayUnion(fid) });
+        }
+        await F.setDoc(infoRef, { people: { [fid]: { name: found.data().name || '', email: id } } }, { merge: true });
+        return { uid: fid, name: found.data().name || id };
+      },
+      async removeViewer(fid) {
+        await F.updateDoc(shareRef, { viewers: F.arrayRemove(fid), locViewers: F.arrayRemove(fid) });
+        await F.setDoc(infoRef, { people: { [fid]: F.deleteField() } }, { merge: true });
+      },
+      setLocationAccess(fid, on) {
+        return F.updateDoc(shareRef, { locViewers: on ? F.arrayUnion(fid) : F.arrayRemove(fid) });
+      },
+      async readFriend(fid, withLocations) {
+        const col = c => F.getDocs(F.collection(db, 'users', fid, c)).then(qs => qs.docs.map(d => d.data()));
+        const [outings, species, locations] = await Promise.all([
+          col('outings'), col('species'), withLocations ? col('locations') : Promise.resolve([])
+        ]);
+        return { outings, species, locations };
+      }
+    };
+  }
+
   function dataApi(uid) {
     const userRef = F.doc(db, 'users', uid);
-    // "last" = lo que ya hay en la nube (o pendiente de subir), para enviar solo los cambios
-    const last = { prefs: null, outings: new Map(), locations: new Map(), species: new Map() };
-    const remote = { prefs: null, outings: new Map(), locations: new Map(), species: new Map() };
+    // "last" = lo que ya hay en la nube o está pendiente de subir; se envían solo las diferencias
+    const last = { prefs: null, outings: new Map(), locations: new Map(), species: new Map(), recipes: new Map() };
+    const remote = { prefs: null, outings: new Map(), locations: new Map(), species: new Map(), recipes: new Map() };
+    const pendingFlags = {};   // por colección: ¿hay escrituras locales aún no confirmadas por el servidor?
+    let inFlight = 0;          // lotes enviados en esta sesión pendientes de confirmación
+    let failed = false;        // el último intento falló
+
+    const isPending = () => inFlight > 0 || Object.values(pendingFlags).some(Boolean);
+    const report = () => App.syncStatus(failed ? 'error' : isPending() ? 'pending' : 'synced');
+
     const snapshot = () => ({
       prefs: remote.prefs,
       outings: [...remote.outings.values()],
       locations: [...remote.locations.values()],
-      species: [...remote.species.values()]
+      species: [...remote.species.values()],
+      recipes: [...remote.recipes.values()]
     });
 
     return {
+      hasPending: () => isPending() || failed,
+
       subscribe(onData) {
         const got = new Set();
         const emit = key => { got.add(key); if (got.size === COLS.length + 1) onData(snapshot()); };
-        const onErr = e => { console.error(e); App.syncError(e); };
-        unsubs.push(F.onSnapshot(userRef, s => {
+        const onErr = e => { console.error(e); failed = true; report(); App.syncError(e); };
+        const opts = { includeMetadataChanges: true };
+        unsubs.push(F.onSnapshot(userRef, opts, s => {
+          pendingFlags.prefs = s.metadata.hasPendingWrites;
           remote.prefs = s.exists() ? s.data() : null;
           last.prefs = remote.prefs ? stable(remote.prefs) : null;
+          report();
           emit('prefs');
         }, onErr));
-        COLS.forEach(c => unsubs.push(F.onSnapshot(F.collection(userRef, c), qs => {
+        COLS.forEach(c => unsubs.push(F.onSnapshot(F.collection(userRef, c), opts, qs => {
+          pendingFlags[c] = qs.metadata.hasPendingWrites;
           qs.docChanges().forEach(ch => {
             if (ch.type === 'removed') { remote[c].delete(ch.doc.id); last[c].delete(ch.doc.id); }
             else { const d = ch.doc.data(); remote[c].set(ch.doc.id, d); last[c].set(ch.doc.id, stable(d)); }
           });
+          report();
           emit(c);
         }, onErr)));
       },
 
       write(data) {
-        const ops = [];
+        const ops = [];       // { apply(batch), undo() }
         const p = stable(data.prefs);
-        if (p !== last.prefs) { ops.push(b => b.set(userRef, JSON.parse(p))); last.prefs = p; }
+        if (p !== last.prefs) {
+          const prev = last.prefs;
+          ops.push({ apply: b => b.set(userRef, JSON.parse(p)), undo: () => { last.prefs = prev; } });
+          last.prefs = p;
+        }
         COLS.forEach(c => {
           const seen = new Set();
           (data[c] || []).forEach(item => {
             const j = stable(item);
             seen.add(item.id);
-            if (last[c].get(item.id) !== j) { ops.push(b => b.set(F.doc(userRef, c, item.id), JSON.parse(j))); last[c].set(item.id, j); }
+            const prev = last[c].get(item.id);
+            if (prev !== j) {
+              ops.push({
+                apply: b => b.set(F.doc(userRef, c, item.id), JSON.parse(j)),
+                undo: () => { if (prev === undefined) last[c].delete(item.id); else last[c].set(item.id, prev); }
+              });
+              last[c].set(item.id, j);
+            }
           });
           [...last[c].keys()].forEach(id => {
-            if (!seen.has(id)) { ops.push(b => b.delete(F.doc(userRef, c, id))); last[c].delete(id); }
+            if (seen.has(id)) return;
+            const prev = last[c].get(id);
+            ops.push({ apply: b => b.delete(F.doc(userRef, c, id)), undo: () => { last[c].set(id, prev); } });
+            last[c].delete(id);
           });
         });
         for (let i = 0; i < ops.length; i += 400) {
+          const chunk = ops.slice(i, i + 400);
           const batch = F.writeBatch(db);
-          ops.slice(i, i + 400).forEach(f => f(batch));
-          batch.commit().catch(e => { console.error(e); App.syncError(e); });
+          chunk.forEach(o => o.apply(batch));
+          inFlight++;
+          report();
+          // Sin conexión, la promesa queda pendiente hasta que el servidor confirma (el cambio ya está
+          // guardado en la caché persistente del dispositivo y se subirá solo).
+          batch.commit().then(() => {
+            inFlight--;
+            failed = false;
+            report();
+            App.syncOk();
+          }).catch(e => {
+            console.error(e);
+            inFlight--;
+            chunk.forEach(o => o.undo());   // se volverá a enviar en el próximo intento
+            failed = true;
+            report();
+            App.syncError(e);
+          });
         }
+        if (!ops.length) report();
       }
     };
   }

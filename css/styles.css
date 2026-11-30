@@ -100,7 +100,7 @@ svg { stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; 
 /* ---------- Barra de pestañas ---------- */
 .tabbar {
   position: fixed; left: 0; right: 0; bottom: 0; z-index: 5;
-  display: grid; grid-template-columns: repeat(5, 1fr);
+  display: grid; grid-auto-flow: column; grid-auto-columns: 1fr;
   height: calc(var(--tabbar-h) + env(safe-area-inset-bottom));
   padding-bottom: env(safe-area-inset-bottom);
   background: var(--surface); border-top: 1px solid var(--border);
@@ -256,7 +256,7 @@ dialog.sheet::backdrop { background: rgba(0,0,0,.42); }
 
 /* ---------- Panel ---------- */
 .filters { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 12px; }
-@media (min-width: 640px) { .filters { grid-template-columns: repeat(4, 1fr); } }
+@media (min-width: 640px) { .filters { grid-template-columns: repeat(5, 1fr); } }
 .filters select { min-height: 40px; padding: 6px 10px; font-size: 14px; }
 .kpis { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
 .kpi { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
@@ -417,6 +417,42 @@ dialog.sheet::backdrop { background: rgba(0,0,0,.42); }
 .pick-item input { width: 20px; height: 20px; accent-color: var(--brand); flex: none; }
 .pk-search { margin: 10px 0; }
 
-/* ---------- Ajustos: estacions ---------- */
-.season-grid { display: grid; grid-template-columns: 1fr auto; gap: 8px 12px; align-items: end; margin-bottom: 8px; }
-.season-range { font-size: 13px; color: var(--text-2); padding-bottom: 12px; min-width: 76px; }
+/* ---------- Ajustos: temporades ---------- */
+.camp-row { background: var(--surface-2); border-radius: 12px; padding: 10px; margin: 0 0 10px; }
+.camp-row .camp-name { margin-bottom: 8px; font-weight: 600; }
+.camp-months { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: end; }
+
+/* ---------- Editor de receptes ---------- */
+.row-inline.two { flex-wrap: nowrap; align-items: stretch; }
+.row-inline.two .f { margin-bottom: 14px; }
+.compact-list { max-height: 220px; overflow-y: auto; margin-top: 6px; }
+.compact-list .pick-item { padding: 7px 12px; }
+
+/* ---------- Mapa ---------- */
+.map-card { padding-bottom: 10px; }
+.map-head { margin-bottom: 8px; flex-wrap: wrap; }
+.seg.mini { margin: 0; padding: 3px; }
+.seg.mini .seg-btn { padding: 6px 8px; font-size: 13px; }
+.map { height: 58vh; min-height: 320px; border-radius: 12px; overflow: hidden; background: var(--surface-2); z-index: 0; }
+.map.map-err { display: grid; place-items: center; padding: 16px; text-align: center; }
+.leaflet-container { font: inherit; }
+.leaflet-popup-content { font-size: 14px; line-height: 1.4; }
+
+/* ---------- Estado de sincronización y avisos ---------- */
+.sync-btn { width: 36px; height: 36px; border: 0; border-radius: 10px; background: transparent; color: inherit; display: grid; place-items: center; cursor: pointer; }
+.sync-btn svg { width: 24px; height: 24px; }
+.sync-btn.sync-pending svg { animation: pulse 1.6s ease-in-out infinite; }
+.sync-btn.sync-error { background: #fab219; color: #0b0b0b; }
+@keyframes pulse { 50% { opacity: .45; } }
+.banner { display: flex; align-items: center; gap: 10px; background: color-mix(in srgb, #fab219 16%, var(--surface)); border: 1px solid color-mix(in srgb, #fab219 50%, transparent); border-radius: 12px; padding: 10px 12px; margin-bottom: 12px; }
+.banner p { margin: 0; flex: 1; font-size: 14px; }
+
+/* ---------- Compartir ---------- */
+.chips.people .chip { font-weight: 600; }
+.readonly-note { margin: -2px 2px 10px; }
+.share h4 { margin: 16px 0 8px; font-size: 13px; text-transform: uppercase; letter-spacing: .5px; color: var(--text-2); }
+.share-row { display: flex; align-items: center; gap: 10px; padding: 8px 12px; }
+.share-row .check { margin: 0; }
+.share-add { flex-wrap: nowrap; margin-top: 10px; }
+.share-add input { flex: 1; min-width: 0; }
+.banner.col { flex-direction: column; align-items: stretch; }
