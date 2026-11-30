@@ -4,6 +4,9 @@ Sin configurar Firebase la app funciona en **modo local** (datos solo en el disp
 Con Firebase cada persona crea su cuenta y sus datos se guardan en la nube, sincronizados
 entre el móvil y el portátil. El plan gratuito (Spark) es más que suficiente.
 
+> **Estado:** proyecto creado — `gulets-a2aed` (Firestore en `eur3`, reglas publicadas, acceso con correo y Google,
+> dominio `marinaor.github.io` autorizado). La configuración ya está en `js/firebase-config.js`.
+
 ## 1. Crear el proyecto
 1. Ve a <https://console.firebase.google.com> e inicia sesión con tu cuenta de Google.
 2. **Crear un proyecto** → nombre `setas-bolets` → puedes desactivar Google Analytics → **Crear**.
