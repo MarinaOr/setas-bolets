@@ -503,3 +503,16 @@ dialog.sheet.confirm { max-width: 440px; }
 .recipe-img { margin: -8px -18px 10px; max-height: 220px; overflow: hidden; background: var(--surface-2); }
 .recipe-img img { width: 100%; height: 220px; object-fit: cover; display: block; }
 .recipe-src { word-break: break-all; margin-top: 0; }
+
+/* ---------- Amics ---------- */
+.friends-btn { position: relative; width: 36px; height: 36px; border: 0; border-radius: 10px; background: transparent; color: inherit; display: grid; place-items: center; cursor: pointer; }
+.friends-btn svg { width: 24px; height: 24px; }
+.friends-btn.on { background: rgba(255,255,255,.18); }
+.fr-badge { position: absolute; top: -2px; right: -4px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; display: grid; place-items: center; }
+.page-title { font-size: 20px; margin: 4px 2px 12px; }
+.page-title.small-title { font-size: 16px; }
+.avatar.sm { width: 34px; height: 34px; font-size: 14px; }
+.share-row { flex-wrap: wrap; }
+.share-row .li-main { flex: 1; min-width: 140px; display: flex; flex-direction: column; }
+.share-row .li-main .check { margin: 4px 0 0; }
+.inbox-icon { font-size: 22px; }

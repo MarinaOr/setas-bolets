@@ -1,11 +1,11 @@
 /* Service worker: la app funciona sin conexión (en el monte). Sube CACHE al publicar cambios. */
-const CACHE = 'gulets-v18';
+const CACHE = 'gulets-v19';
 const RUNTIME = 'gulets-runtime';
 const ASSETS = [
   './', 'index.html', 'manifest.webmanifest', 'css/styles.css',
   'js/i18n.js', 'js/data.js', 'js/charts.js', 'js/recipes.js', 'js/recipes-more.js', 'js/recipes-extra.js', 'js/recipes-4.js', 'js/culinary.js', 'js/app.js',
   'js/cloud.js', 'js/firebase-config.js',
-  'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png'
+  'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png'
 ];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));

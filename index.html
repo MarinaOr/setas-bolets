@@ -8,7 +8,11 @@
   <title>Gulets</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Gulets">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <link rel="stylesheet" href="css/styles.css">
 </head>
 <body>
@@ -16,6 +20,10 @@
     <img src="icons/icon.svg" alt="" class="logo">
     <h1 id="appTitle">Gulets</h1>
     <span class="spacer"></span>
+    <button id="friendsBtn" class="friends-btn" type="button" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3.2"/><path d="M3 19c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5"/><circle cx="17" cy="9" r="2.5"/><path d="M15.5 13.7c3 .1 5.5 1.9 5.5 5.3"/></svg>
+      <span class="fr-badge" hidden></span>
+    </button>
     <button id="syncBtn" class="sync-btn" type="button" hidden></button>
     <button id="langBtn" class="lang-btn" type="button" aria-label="Idioma">ES</button>
   </header>

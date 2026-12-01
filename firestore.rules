@@ -27,6 +27,16 @@ service cloud.firestore {
         allow read: if (col == 'outings' || col == 'species') && isViewer(uid);
         allow read: if col == 'locations' && isLocViewer(uid);
       }
+
+      // Bandeja de entrada: ubicaciones y recetas que envían los amigos.
+      // Solo puede enviar quien tiene al destinatario ({uid}) en su lista de amigos.
+      match /inbox/{itemId} {
+        allow create: if signedIn()
+          && request.resource.data.fromUid == request.auth.uid
+          && request.resource.data.type in ['location', 'recipe']
+          && exists(sharePath(request.auth.uid))
+          && uid in get(sharePath(request.auth.uid)).data.viewers;
+      }
     }
 
     match /shares/{uid} {

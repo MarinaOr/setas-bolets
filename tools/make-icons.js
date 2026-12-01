@@ -41,4 +41,6 @@ const out = path.join(__dirname, '..', 'icons');
 fs.writeFileSync(path.join(out, 'icon-192.png'), png(192, false));
 fs.writeFileSync(path.join(out, 'icon-512.png'), png(512, false));
 fs.writeFileSync(path.join(out, 'icon-maskable-512.png'), png(512, true));
+// iPhone: icona quadrada sense transparència (iOS hi posa les cantonades)
+fs.writeFileSync(path.join(out, 'apple-touch-icon.png'), png(180, true));
 console.log('Iconos generados en', out);

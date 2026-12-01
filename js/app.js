@@ -42,6 +42,7 @@
   let ownState = null;     // mis datos mientras veo los de un amigo
   let myViewers = [];      // con quién comparto mis datos
   let sharedWithMe = [];   // quién comparte sus datos conmigo
+  let inbox = [];          // ubicacions i receptes rebudes dels amics
   let state; // se inicializa al arrancar (ver "Arranque")
   const UI_FIELDS = ['tab', 'dash', 'recYear', 'catalogTab', 'lastLocationId', 'plateTab', 'dashView', 'mapMetric'];
 
@@ -561,9 +562,17 @@
     $('#tabbar').hidden = !ready;
     $$('#tabbar button').forEach(b => {
       b.classList.toggle('active', b.dataset.tab === state.tab);
-      b.hidden = !!viewing && !['records', 'dashboard'].includes(b.dataset.tab);
+      b.hidden = !!viewing && !['records', 'dashboard', 'catalog'].includes(b.dataset.tab);
     });
     $('#fab').hidden = !ready || !!viewing || !(state.tab === 'records' || state.tab === 'dashboard');
+    const fb = $('#friendsBtn');
+    fb.hidden = mode !== 'cloud';
+    fb.classList.toggle('on', state.tab === 'friends');
+    fb.setAttribute('aria-label', t('friends.title'));
+    fb.title = t('friends.title');
+    const badge = $('.fr-badge', fb);
+    badge.textContent = inbox.length > 9 ? '9+' : String(inbox.length);
+    badge.hidden = !inbox.length;
     $('#fab').setAttribute('aria-label', t('outing.new'));
   }
 
@@ -590,6 +599,7 @@
       case 'catalog': renderCatalog(v); break;
       case 'settings': renderSettings(v); break;
       case 'plate': renderPlate(v); break;
+      case 'friends': renderFriends(v); break;
       default: renderRecords(v);
     }
   }
@@ -953,6 +963,7 @@
           <a class="btn small ghost" id="gmaps" target="_blank" rel="noopener" hidden>${t('location.openMap')}</a>
         </div>
       </div>
+      ${existing && mode === 'cloud' ? `<button type="button" class="btn ghost block" id="shareLoc">${t('friends.shareBtn')}</button>` : ''}
       <p class="err" id="err" hidden></p>`;
     const foot = `
       ${existing ? `<button type="button" class="btn danger ghost" id="del">${t('common.delete')}</button>` : ''}
@@ -1044,6 +1055,7 @@
     };
     updateLink();
     if (!existing && getLL()) suggestSoon();
+    if ($('#shareLoc', dlg)) $('#shareLoc', dlg).onclick = () => shareWithFriends({ type: 'location', data: { name: l.name, area: l.area || '', lat: l.lat || '', lng: l.lng || '' } }, l.name);
 
     // --- cercar un lloc pel nom (OpenStreetMap)
     const q = $('#mapQ', dlg), results = $('#mapResults', dlg);
@@ -1448,6 +1460,7 @@
   /* ------------------------------------------------------------------ */
   function renderCatalog(v) {
     if (catalogMap) { catalogMap.remove(); catalogMap = null; }
+    if (viewing) { renderFriendCatalog(v); return; }
     const tab = state.catalogTab;
     const recs = flatRecords();
     let html = `<div class="seg tabs2">
@@ -1550,7 +1563,11 @@
       </section>
       ${localOnlyData() ? `<section class="card pad"><p class="small">${t('settings.uploadLocalHint', { n: localOnlyData().n })}</p>
         <button class="btn primary block" id="uploadLocal" type="button">${t('settings.uploadLocal')}</button></section>` : ''}
-      ${shareSectionHTML()}` : ''}
+      <section class="card pad">
+        <h3>👥 ${t('friends.title')}</h3>
+        <p class="muted small">${t('friends.settingsHint')}</p>
+        <button class="btn ghost block" id="goFriends" type="button">${t('friends.open')}</button>
+      </section>` : ''}
       <section class="card pad">
         <h3>${t('settings.language')}</h3>
         <div class="seg tabs2">
@@ -1640,7 +1657,7 @@
         cloud.signOut();
       };
       if ($('#uploadLocal', v)) $('#uploadLocal', v).onclick = () => { toast(t('settings.uploadLocalDone', { n: uploadLocalData() })); render(); };
-      wireShareSection(v);
+      $('#goFriends', v).onclick = () => go('friends');
     }
     $('#expJson', v).onclick = exportJSON;
     $('#expCsv', v).onclick = exportCSV;
@@ -1964,7 +1981,8 @@
       <div class="tags">${(r.mixed ? (r.suggested || []) : r.species).map(sid => { const s = speciesById(sid); return s ? `<button type="button" class="tag tag-btn" data-sp="${esc(sid)}">${esc(spName(s))}</button>` : ''; }).join('')}</div>
       ${ings.length ? `<h4>${t('recipe.ingredients')}</h4><ul class="ingredients">${ings.map(i => `<li>${esc(i)}</li>`).join('')}</ul>` : ''}
       ${steps.length ? `<h4>${t('recipe.steps')}</h4><ol class="steps">${steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
-      <p class="plate-note">💡 ${t('recipe.tip')}</p>`;
+      <p class="plate-note">💡 ${t('recipe.tip')}</p>
+      ${r.custom && mode === 'cloud' ? `<button type="button" class="btn ghost block" id="shareRecipe">${t('friends.shareBtn')}</button>` : ''}`;
     const foot = r.custom
       ? `<button type="button" class="btn danger ghost" id="rDel">${t('common.delete')}</button>
          <span class="spacer"></span>
@@ -1973,6 +1991,9 @@
       : `<span class="spacer"></span><button type="button" class="btn primary" data-close>${t('common.close')}</button>`;
     const dlg = openSheet(R.title, body, foot);
     $$('[data-sp]', dlg).forEach(b => b.onclick = () => openSpeciesDetail(b.dataset.sp));
+    if ($('#shareRecipe', dlg)) $('#shareRecipe', dlg).onclick = () => shareWithFriends({ type: 'recipe', data: {
+      title: r.title, intro: r.intro || '', time: r.time || '', serves: r.serves || '', species: r.species || [],
+      ingredients: r.ingredients || [], steps: r.steps || [], source: r.source || '', image: r.image || '' } }, r.title);
     if (r.custom) {
       $('#rEdit', dlg).onclick = () => { dlg.close(); openRecipeEditor(id); };
       $('#rDel', dlg).onclick = async () => {
@@ -2278,7 +2299,7 @@
       state.locations.filter(hasCoords).forEach(l => {
         const ll = [+l.lat, +l.lng];
         pts.push(ll);
-        L.marker(ll, { icon: pinIcon() }).addTo(map).bindTooltip(esc(l.name)).on('click', () => openLocation(l.id));
+        L.marker(ll, { icon: pinIcon() }).addTo(map).bindTooltip(esc(l.name)).on('click', () => (viewing ? openFriendLocation(l.id) : openLocation(l.id)));
       });
       if (pts.length === 1) map.setView(pts[0], 13); else map.fitBounds(pts, { padding: [30, 30], maxZoom: 13 });
     }).catch(() => { el.classList.add('map-err'); el.innerHTML = `<p class="muted">${t('dash.mapLoadErr')}</p>`; });
@@ -2528,7 +2549,7 @@
       widgets: ownState.widgets.map(w => ({ ...w })),
       dash: { ...ownState.dash, location: '', species: '' },
       recYear: '',
-      tab: ['records', 'dashboard'].includes(ownState.tab) ? ownState.tab : 'records'
+      tab: ['records', 'dashboard', 'catalog'].includes(ownState.tab) ? ownState.tab : 'records'
     };
     render();
     window.scrollTo(0, 0);
@@ -2557,43 +2578,62 @@
     openSheet(fmtDate(o.date), body, `<span class="spacer"></span><button type="button" class="btn primary" data-close>${t('common.close')}</button>`);
   }
 
-  function shareErr(e) {
-    const c = (e && e.code) || '';
-    if (c === 'share/not-found') return t('share.errNotFound');
-    if (c === 'share/self') return t('share.errSelf');
-    return t('share.err') + (c ? ` (${c})` : '');
-  }
-  function shareSectionHTML() {
-    if (!cloud || !cloud.watchShares) return '';
+  /* ------------------------------------------------------------------ */
+  /* Amics: pantalla, safata d'entrada i enviar ubicacions/receptes       */
+  /* ------------------------------------------------------------------ */
+  function renderFriends(v) {
+    if (mode !== 'cloud' || !cloud || !cloud.watchShares) { v.innerHTML = ''; return; }
     const verified = cloud.emailVerified();
-    return `
+    const fmtWhen = ms => (ms ? new Intl.DateTimeFormat(locale(), { day: 'numeric', month: 'short' }).format(new Date(ms)) : '');
+    const itemName = it => (it.type === 'location' ? (it.data && it.data.name) : (it.data && it.data.title)) || '?';
+    const mineIds = new Set(myViewers.map(f => f.uid));
+    const withMeIds = new Set(sharedWithMe.map(f => f.uid));
+    v.innerHTML = `
+      <h2 class="page-title">👥 ${t('friends.title')}</h2>
+      ${verified ? '' : `<div class="banner col"><p>${t('share.verifyNeeded')}</p>
+        <div class="row-inline"><button class="btn small primary" id="sendVerify" type="button">${t('share.sendVerify')}</button>
+        <button class="btn small ghost" id="checkVerify" type="button">${t('share.checkVerify')}</button></div></div>`}
+
+      ${inbox.length ? `<section class="card pad">
+        <h3>📥 ${t('friends.inbox')} <span class="badge">${inbox.length}</span></h3>
+        <ul class="list">${inbox.map(it => `
+          <li class="share-row inbox-row">
+            <span class="inbox-icon" aria-hidden="true">${it.type === 'location' ? '📍' : '🍽'}</span>
+            <span class="li-main"><span class="li-title">${esc(itemName(it))}</span>
+              <span class="li-sub">${t(it.type === 'location' ? 'friends.typeLocation' : 'friends.typeRecipe')} · ${t('friends.from', { n: esc(it.fromName || it.fromEmail || '?') })} · ${fmtWhen(it.createdAt)}</span></span>
+            <button class="btn small primary" data-accept="${esc(it.id)}" type="button">${t('friends.accept')}</button>
+            <button class="icon-btn" data-discard="${esc(it.id)}" type="button" aria-label="${t('friends.discard')}" title="${t('friends.discard')}"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+          </li>`).join('')}</ul>
+      </section>` : ''}
+
       <section class="card pad share">
-        <h3>${t('share.title')}</h3>
-        ${verified ? '' : `<div class="banner col"><p>${t('share.verifyNeeded')}</p>
-          <div class="row-inline"><button class="btn small primary" id="sendVerify" type="button">${t('share.sendVerify')}</button>
-          <button class="btn small ghost" id="checkVerify" type="button">${t('share.checkVerify')}</button></div></div>`}
-        <h4>${t('share.mine')}</h4>
+        <h3>${t('friends.mine')}</h3>
+        <p class="muted small">${t('share.hint')}</p>
         ${myViewers.length ? `<ul class="list">${myViewers.map(f => `
           <li class="share-row">
-            <span class="li-main"><span class="li-title">${esc(personName(f))}</span>${f.name && f.email ? `<span class="li-sub">${esc(f.email)}</span>` : ''}</span>
-            <label class="check small"><input type="checkbox" data-locacc="${esc(f.uid)}" ${f.locations ? 'checked' : ''}> ${t('share.locations')}</label>
+            <span class="avatar sm" aria-hidden="true">${esc(personName(f).charAt(0).toUpperCase())}</span>
+            <span class="li-main"><span class="li-title">${esc(personName(f))}</span>${f.name && f.email ? `<span class="li-sub">${esc(f.email)}</span>` : ''}
+              <label class="check small"><input type="checkbox" data-locacc="${esc(f.uid)}" ${f.locations ? 'checked' : ''}> ${t('share.locations')}</label></span>
+            ${withMeIds.has(f.uid) ? `<button class="btn small ghost" data-viewfriend="${esc(f.uid)}" type="button">${t('friends.viewProfile')}</button>` : ''}
             <button class="icon-btn" data-unshare="${esc(f.uid)}" type="button" aria-label="${t('common.delete')}"><svg viewBox="0 0 24 24"><path d="M5 7h14M10 11v6M14 11v6M6 7l1 12h10l1-12M9 7V4h6v3"/></svg></button>
           </li>`).join('')}</ul>` : `<p class="muted small">${t('share.noneMine')}</p>`}
         <div class="row-inline share-add">
           <input type="email" id="shareEmail" inputmode="email" autocomplete="off" placeholder="${t('share.emailPh')}">
-          <button class="btn primary" id="shareAdd" type="button">${t('share.add')}</button>
+          <button class="btn primary" id="shareAdd" type="button">${t('friends.add')}</button>
         </div>
-        <p class="muted small">${t('share.hint')}</p>
-        <h4>${t('share.withMe')}</h4>
+      </section>
+
+      <section class="card pad share">
+        <h3>${t('share.withMe')}</h3>
         ${sharedWithMe.length ? `<ul class="list">${sharedWithMe.map(f => `
           <li class="share-row">
+            <span class="avatar sm" aria-hidden="true">${esc(personName(f).charAt(0).toUpperCase())}</span>
             <span class="li-main"><span class="li-title">${esc(personName(f))}</span><span class="li-sub">${f.locations ? t('share.withLocations') : t('share.noLocAccess')}</span></span>
-            <button class="btn small ghost" data-viewfriend="${esc(f.uid)}" type="button">${t('share.view')}</button>
+            <button class="btn small primary" data-viewfriend="${esc(f.uid)}" type="button">${t('friends.viewProfile')}</button>
+            ${!mineIds.has(f.uid) && f.email ? `<button class="btn small ghost" data-shareback="${esc(f.email)}" type="button">${t('friends.shareBack')}</button>` : ''}
           </li>`).join('')}</ul>` : `<p class="muted small">${t('share.noneWithMe')}</p>`}
       </section>`;
-  }
-  function wireShareSection(v) {
-    if (!$('.share', v)) return;
+
     const busy = (btn, on) => { if (btn) btn.disabled = on; };
     if ($('#sendVerify', v)) $('#sendVerify', v).onclick = async () => {
       try { await cloud.sendVerification(); toast(t('share.verifySent')); } catch (e) { toast(shareErr(e)); }
@@ -2602,14 +2642,14 @@
       try { const ok = await cloud.refreshVerification(); toast(t(ok ? 'share.verifiedOk' : 'share.notVerified')); if (ok) render(); }
       catch (e) { toast(shareErr(e)); }
     };
-    $('#shareAdd', v).onclick = async e => {
-      const email = $('#shareEmail', v).value.trim();
-      if (!email) return;
-      busy(e.target, true);
-      try { const f = await cloud.addViewer(email); toast(t('share.added', { n: f.name || email })); $('#shareEmail', v).value = ''; }
+    const addFriend = async (email, btn) => {
+      busy(btn, true);
+      try { const f = await cloud.addViewer(email); toast(t('share.added', { n: f.name || email })); if ($('#shareEmail', v)) $('#shareEmail', v).value = ''; }
       catch (err) { toast(shareErr(err)); }
-      busy(e.target, false);
+      busy(btn, false);
     };
+    $('#shareAdd', v).onclick = e => { const email = $('#shareEmail', v).value.trim(); if (email) addFriend(email, e.target); };
+    $$('[data-shareback]', v).forEach(b => b.onclick = () => addFriend(b.dataset.shareback, b));
     $$('[data-unshare]', v).forEach(b => b.onclick = async () => {
       const f = myViewers.find(x => x.uid === b.dataset.unshare);
       if (!f || !(await confirmBox(t('share.unshareConfirm', { n: personName(f) }), { ok: t('share.unshareOk') }))) return;
@@ -2621,8 +2661,134 @@
     });
     $$('[data-viewfriend]', v).forEach(b => b.onclick = () => {
       const f = sharedWithMe.find(x => x.uid === b.dataset.viewfriend);
-      if (f) { state.tab = 'records'; viewFriend(f); }
+      if (f) { state.tab = 'dashboard'; viewFriend(f); }
     });
+    $$('[data-accept]', v).forEach(b => b.onclick = () => { const it = inbox.find(x => x.id === b.dataset.accept); if (it) acceptInboxItem(it); });
+    $$('[data-discard]', v).forEach(b => b.onclick = async () => {
+      const it = inbox.find(x => x.id === b.dataset.discard);
+      if (!it) return;
+      const name = (it.type === 'location' ? it.data && it.data.name : it.data && it.data.title) || '?';
+      if (!(await confirmBox(t('friends.discardConfirm', { n: name }), { ok: t('friends.discard') }))) return;
+      try { await cloud.deleteInboxItem(it.id); } catch (e) { toast(shareErr(e)); }
+    });
+  }
+
+  /* Afegir al meu catàleg una ubicació o recepta rebuda */
+  async function acceptInboxItem(it) {
+    const d = it.data || {};
+    if (it.type === 'location') {
+      const loc = { id: uid(), name: uniqueLocName(d.name || '?', null), area: d.area || '', lat: d.lat || '', lng: d.lng || '' };
+      state.locations.push(loc);
+      save();
+      toast(t('friends.acceptedLoc', { n: loc.name }));
+    } else {
+      const rec = {
+        id: 'r-' + uid(), title: d.title || '', intro: d.intro || '', time: d.time || '', serves: d.serves || '',
+        species: (d.species || []).filter(id => speciesById(id)),
+        ingredients: d.ingredients || [], steps: d.steps || [], source: d.source || '', image: d.image || ''
+      };
+      if (!rec.title || !rec.species.length) {
+        openRecipeEditor(null, { ...rec, imported: true });   // falta el bolet: que el triï
+      } else {
+        state.recipes.push(rec);
+        const curSel = plateSelection().map(x => x.id);
+        if (!rec.species.some(x => curSel.includes(x))) state.plateSel = curSel.concat(rec.species[0]);
+        save();
+        toast(t('friends.acceptedRecipe', { n: rec.title }));
+      }
+    }
+    try { await cloud.deleteInboxItem(it.id); } catch (e) { console.warn(e); }
+  }
+
+  /* Triar amics i enviar-los una ubicació o una recepta */
+  function shareWithFriends(item, name) {
+    if (mode !== 'cloud' || !cloud || !cloud.sendToFriend) return;
+    if (!myViewers.length) { toast(t('friends.noFriendsYet')); return; }
+    const body = `
+      <p class="small">${t('friends.pickHint', { n: esc(name || '') })}</p>
+      <ul class="list pick-list">${myViewers.map(f => `<li><label class="pick-item">
+        <input type="checkbox" value="${esc(f.uid)}" ${myViewers.length === 1 ? 'checked' : ''}>
+        <span class="avatar sm" aria-hidden="true">${esc(personName(f).charAt(0).toUpperCase())}</span>
+        <span class="li-main"><span class="li-title">${esc(personName(f))}</span>${f.name && f.email ? `<span class="li-sub">${esc(f.email)}</span>` : ''}</span>
+      </label></li>`).join('')}</ul>
+      <p class="err" id="err" hidden></p>`;
+    const foot = `<span class="spacer"></span>
+      <button type="button" class="btn ghost" data-close>${t('common.cancel')}</button>
+      <button type="submit" class="btn primary">${t('friends.send')}</button>`;
+    const dlg = openSheet(t('friends.pickTitle'), body, foot);
+    $('form', dlg).addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const fids = $$('.pick-list input:checked', dlg).map(b => b.value);
+      if (!fids.length) { const e = $('#err', dlg); e.textContent = t('friends.pickNone'); e.hidden = false; return; }
+      $('button[type=submit]', dlg).disabled = true;
+      let ok = 0;
+      for (const fid of fids) { try { await cloud.sendToFriend(fid, item); ok++; } catch (e) { console.error(e); } }
+      dlg.close();
+      toast(ok ? t(ok === 1 ? 'friends.sent1' : 'friends.sent', { n: ok }) : t('share.err'));
+    });
+  }
+
+  /* Catàleg d'un amic: només les seves ubicacions, de només lectura */
+  function renderFriendCatalog(v) {
+    const name = esc(personName(viewing));
+    const locs = sortedLocations();
+    const counts = new Map();
+    state.outings.forEach(o => counts.set(o.locationId, (counts.get(o.locationId) || 0) + 1));
+    let html = peopleChipsHTML() + `<h3 class="page-title small-title">📍 ${t('catalog.locations')} · ${name}</h3>`;
+    if (!viewing.locations) html += `<p class="muted">${t('friends.noLocations', { n: name })}</p>`;
+    else {
+      if (locs.some(hasCoords)) html += `<div id="locsMap" class="map locs-map" role="region" aria-label="${t('catalog.locations')}"></div>`;
+      html += locs.length ? `<ul class="list">${locs.map(l => `
+        <li><button class="list-item" data-floc="${esc(l.id)}" type="button">
+          <span class="pin" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 21s-7-6.5-7-12a7 7 0 0 1 14 0c0 5.5-7 12-7 12z"/><circle cx="12" cy="9" r="2.5"/></svg></span>
+          <span class="li-main"><span class="li-title">${esc(l.name)}</span><span class="li-sub">${esc(l.area || '')}</span></span>
+          <span class="li-side">${counts.get(l.id) ? t(counts.get(l.id) === 1 ? 'records.count1' : 'records.count', { n: counts.get(l.id) }) : ''}</span>
+        </button></li>`).join('')}</ul>` : `<p class="muted">${t('catalog.noLocations')}</p>`;
+    }
+    v.innerHTML = html;
+    wirePeople(v);
+    $$('[data-floc]', v).forEach(b => b.onclick = () => openFriendLocation(b.dataset.floc));
+    renderLocationsMap($('#locsMap', v));
+  }
+  function openFriendLocation(id) {
+    const l = locationById(id);
+    if (!l) return;
+    const n = state.outings.filter(o => o.locationId === id).length;
+    const ll = hasCoords(l) ? [+l.lat, +l.lng] : null;
+    const body = `
+      <p class="muted">${esc(personName(viewing))} · ${t('share.readOnly')}</p>
+      ${l.area ? `<p><b>${t('location.area')}:</b> ${esc(l.area)}</p>` : ''}
+      ${ll ? `<div id="flMap" class="mini-map"></div><p class="small">${ll[0].toFixed(5)}, ${ll[1].toFixed(5)} · <a href="https://www.google.com/maps?q=${ll[0]},${ll[1]}" target="_blank" rel="noopener">${t('location.openMap')} ↗</a></p>` : ''}
+      ${n ? `<p class="small">${t(n === 1 ? 'records.count1' : 'records.count', { n })}</p>` : ''}
+      <button type="button" class="btn primary block" id="copyLoc">${t('friends.addToMine')}</button>`;
+    const dlg = openSheet(l.name, body, `<span class="spacer"></span><button type="button" class="btn ghost" data-close>${t('common.close')}</button>`);
+    let map = null;
+    if (ll) loadLeaflet().then(L => {
+      if (!dlg.open) return;
+      map = L.map($('#flMap', dlg));
+      addTiles(L, map);
+      L.marker(ll, { icon: pinIcon() }).addTo(map);
+      map.setView(ll, 14);
+      setTimeout(() => map && map.invalidateSize(), 200);
+    }).catch(() => {});
+    dlg.addEventListener('close', () => { if (map) { map.remove(); map = null; } });
+    $('#copyLoc', dlg).onclick = () => {
+      // es desa a les MEVES ubicacions (no a les de l'amic, que són de només lectura)
+      const taken = new Set(ownState.locations.map(x => x.name.trim().toLowerCase()));
+      let nm = l.name, i = 2;
+      while (taken.has(nm.toLowerCase())) nm = `${l.name} (${i++})`;
+      ownState.locations.push({ id: uid(), name: nm, area: l.area || '', lat: l.lat || '', lng: l.lng || '' });
+      if (mode === 'cloud') cloud.write(toCloud(ownState));
+      dlg.close();
+      toast(t('friends.addedToMine', { n: nm }));
+    };
+  }
+
+  function shareErr(e) {
+    const c = (e && e.code) || '';
+    if (c === 'share/not-found') return t('share.errNotFound');
+    if (c === 'share/self') return t('share.errSelf');
+    return t('share.err') + (c ? ` (${c})` : '');
   }
 
   /* ------------------------------------------------------------------ */
@@ -2721,6 +2887,7 @@
     b.setAttribute('aria-label', syncText());
   }
   $('#syncBtn').onclick = () => toast(syncText());
+  $('#friendsBtn').onclick = () => { if (viewing) exitFriendView(); go('friends'); };
 
   /* Pide al navegador que no borre los datos de la app aunque le falte espacio */
   let storagePersisted = null;
@@ -2743,7 +2910,7 @@
       mode = 'login';
       cloud = api;
       user = null;
-      viewing = null; ownState = null; myViewers = []; sharedWithMe = [];
+      viewing = null; ownState = null; myViewers = []; sharedWithMe = []; inbox = [];
       document.querySelectorAll('dialog').forEach(d => d.close());
       render();
     },
@@ -2753,8 +2920,13 @@
       mode = 'loading';
       render();
       api.subscribe(onCloudData);
+      if (api.watchInbox) api.watchInbox(items => {
+        inbox = items;
+        applyChrome();
+        if (mode === 'cloud' && state.tab === 'friends' && !viewing) render();
+      });
       if (api.watchShares) api.watchShares(
-        list => { myViewers = list; if (mode === 'cloud' && state.tab === 'settings' && !viewing) render(); },
+        list => { myViewers = list; if (mode === 'cloud' && ['settings', 'friends'].includes(state.tab) && !viewing) render(); },
         list => {
           sharedWithMe = list;
           if (viewing) {
@@ -2762,7 +2934,7 @@
             if (!still) { exitFriendView(); return; }
             if (still.locations !== viewing.locations) { viewFriend(still); return; }
           }
-          if (mode === 'cloud' && ['records', 'dashboard', 'settings'].includes(state.tab)) render();
+          if (mode === 'cloud' && ['records', 'dashboard', 'settings', 'friends'].includes(state.tab)) render();
         });
     },
     fatal(msg) { mode = 'error'; fatalMsg = msg; render(); },

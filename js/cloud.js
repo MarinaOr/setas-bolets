@@ -129,11 +129,12 @@ async function start() {
         if (!found.exists()) throw { code: 'share/not-found' };
         const fid = found.data().uid;
         if (fid === me) throw { code: 'share/self' };
+        // per defecte l'amic veu el tauler, les sortides i també les ubicacions (es pot treure)
         const cur = await F.getDoc(shareRef);
         if (!cur.exists()) {
-          await F.setDoc(shareRef, { ownerName: u.displayName || '', ownerEmail: u.email || '', viewers: [fid], locViewers: [] });
+          await F.setDoc(shareRef, { ownerName: u.displayName || '', ownerEmail: u.email || '', viewers: [fid], locViewers: [fid] });
         } else {
-          await F.updateDoc(shareRef, { ownerName: u.displayName || '', ownerEmail: u.email || '', viewers: F.arrayUnion(fid) });
+          await F.updateDoc(shareRef, { ownerName: u.displayName || '', ownerEmail: u.email || '', viewers: F.arrayUnion(fid), locViewers: F.arrayUnion(fid) });
         }
         await F.setDoc(infoRef, { people: { [fid]: { name: found.data().name || '', email: id } } }, { merge: true });
         return { uid: fid, name: found.data().name || id };
@@ -151,7 +152,26 @@ async function start() {
           col('outings'), col('species'), withLocations ? col('locations') : Promise.resolve([])
         ]);
         return { outings, species, locations };
-      }
+      },
+
+      /*
+       * Enviar una ubicació o una recepta a un amic: queda a users/{amic}/inbox/{id}
+       * fins que l'accepta (se'n fa una còpia) o la descarta. Les regles només ho permeten
+       * si el destinatari és a la meva llista d'amics.
+       */
+      sendToFriend(fid, item) {
+        const id = 'i-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+        return F.setDoc(F.doc(db, 'users', fid, 'inbox', id), JSON.parse(JSON.stringify({
+          id, type: item.type, data: item.data,
+          fromUid: me, fromName: u.displayName || '', fromEmail: u.email || '', createdAt: Date.now()
+        })));
+      },
+      watchInbox(onItems) {
+        unsubs.push(F.onSnapshot(F.collection(db, 'users', me, 'inbox'), qs => {
+          onItems(qs.docs.map(d => d.data()).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)));
+        }, e => console.warn(e)));
+      },
+      deleteInboxItem(id) { return F.deleteDoc(F.doc(db, 'users', me, 'inbox', id)); }
     };
   }
 
