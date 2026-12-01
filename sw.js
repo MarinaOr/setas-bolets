@@ -1,5 +1,5 @@
 /* Service worker: la app funciona sin conexión (en el monte). Sube CACHE al publicar cambios. */
-const CACHE = 'gulets-v17';
+const CACHE = 'gulets-v18';
 const RUNTIME = 'gulets-runtime';
 const ASSETS = [
   './', 'index.html', 'manifest.webmanifest', 'css/styles.css',

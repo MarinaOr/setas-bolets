@@ -1818,7 +1818,10 @@
         <span class="grow">${sel.length ? t(sel.length === 1 ? 'plate.selected1' : 'plate.selected', { n: sel.length }) : t('plate.noneSelected')}</span>
         <span class="sel-edit">${t('plate.choose')}</span>
       </button>
-      ${sub === 'recipes' ? `<button class="btn primary block" id="newRecipe" type="button">${t('recipe.add')}</button>` : ''}`;
+      ${sub === 'recipes' ? `<div class="row-inline recipe-actions">
+        <button class="btn primary grow" id="newRecipe" type="button">${t('recipe.add')}</button>
+        <button class="btn ghost grow" id="importRecipe" type="button">${t('recipe.importBtn')}</button>
+      </div>` : ''}`;
 
     if (!sel.length) {
       html += `<section class="empty"><p>${t('plate.empty')}</p>
@@ -1885,6 +1888,7 @@
     $$('[data-pt]', v).forEach(b => b.onclick = () => { state.plateTab = b.dataset.pt; save(); render(); });
     $('#pickSp', v).onclick = openSpeciesPicker;
     if ($('#newRecipe', v)) $('#newRecipe', v).onclick = () => openRecipeEditor(null);
+    if ($('#importRecipe', v)) $('#importRecipe', v).onclick = openRecipeImport;
     if ($('#pickSp2', v)) $('#pickSp2', v).onclick = openSpeciesPicker;
     $$('[data-sp]', v).forEach(h => h.onclick = () => openSpeciesDetail(h.dataset.sp));
     $$('[data-recipe]', v).forEach(b => b.onclick = () => openRecipe(b.dataset.recipe));
@@ -1949,9 +1953,12 @@
     if (!r) return;
     const R = recipeText(r);
     const ings = (R.ingredients || []).filter(Boolean), steps = (R.steps || []).filter(Boolean);
+    const srcHost = r.source ? (() => { try { return new URL(r.source).hostname.replace(/^www\./, ''); } catch (e) { return ''; } })() : '';
     const body = `
+      ${r.image ? `<div class="recipe-img"><img src="${esc(r.image)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.remove()"></div>` : ''}
       ${R.intro ? `<p class="muted">${esc(R.intro)}</p>` : ''}
       ${recipeMeta(r, 'p')}
+      ${srcHost ? `<p class="small">${t('recipe.source')}: <a href="${esc(r.source)}" target="_blank" rel="noopener">${esc(srcHost)} ↗</a></p>` : ''}
       <h4>${t('recipe.species')}</h4>
       ${r.mixed ? `<p class="small">${t('recipe.mixedHint')}</p>` : ''}
       <div class="tags">${(r.mixed ? (r.suggested || []) : r.species).map(sid => { const s = speciesById(sid); return s ? `<button type="button" class="tag tag-btn" data-sp="${esc(sid)}">${esc(spName(s))}</button>` : ''; }).join('')}</div>
@@ -1976,17 +1983,173 @@
     }
   }
 
+  /* ------------------------------------------------------------------ */
+  /* Importar una recepta d'internet                                       */
+  /* ------------------------------------------------------------------ */
+  // Els navegadors no deixen llegir altres webs directament (CORS); si la web no ho permet,
+  // la pàgina es demana a través d'un servei intermediari públic.
+  const PAGE_FETCHERS = [
+    u => ({ url: u }),
+    u => ({ url: 'https://api.cors.lol/?url=' + encodeURIComponent(u) }),
+    u => ({ url: 'https://r.jina.ai/' + u, headers: { 'X-Return-Format': 'html' } })
+  ];
+  async function fetchPage(url) {
+    for (const mk of PAGE_FETCHERS) {
+      const req = mk(url);
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 15000);
+      try {
+        const r = await fetch(req.url, { headers: req.headers || {}, signal: ctrl.signal });
+        if (!r.ok) continue;
+        const html = await r.text();
+        if (html && html.length > 500) return html;
+      } catch (e) { /* prova el següent */ }
+      finally { clearTimeout(timer); }
+    }
+    throw new Error('fetch');
+  }
+
+  function htmlLines(s) {
+    const html = String(s || '').replace(/<\s*br\s*\/?>/gi, '\n').replace(/<\/(p|li|div|h\d)>/gi, '\n');
+    const d = new DOMParser().parseFromString('<body>' + html + '</body>', 'text/html');
+    return (d.body.textContent || '').split('\n').map(x => x.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  }
+  const htmlText = s => htmlLines(s).join(' ');
+  function isoMinutes(iso) {
+    const m = /P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?/i.exec(String(iso || ''));
+    return m ? (+m[1] || 0) * 1440 + (+m[2] || 0) * 60 + (+m[3] || 0) : 0;
+  }
+  function findRecipeLD(doc) {
+    const found = [];
+    const collect = j => {
+      if (!j || typeof j !== 'object') return;
+      if (Array.isArray(j)) { j.forEach(collect); return; }
+      const tp = j['@type'];
+      if (tp === 'Recipe' || (Array.isArray(tp) && tp.includes('Recipe'))) found.push(j);
+      if (j['@graph']) collect(j['@graph']);
+      if (j.mainEntity) collect(j.mainEntity);
+    };
+    $$('script[type="application/ld+json"]', doc).forEach(sc => { try { collect(JSON.parse(sc.textContent)); } catch (e) { /* JSON trencat */ } });
+    return found[0] || null;
+  }
+  function stepsFrom(ins) {
+    const out = [];
+    const walk = x => {
+      if (!x) return;
+      if (typeof x === 'string') { htmlLines(x).forEach(l => out.push(l)); return; }
+      if (Array.isArray(x)) { x.forEach(walk); return; }
+      if (x.itemListElement) { walk(x.itemListElement); return; }
+      if (x.text) { walk(x.text); return; }
+      if (x.name) walk(x.name);
+    };
+    walk(ins);
+    return out.map(l => l.replace(/^(paso|pas|step)\s*\d+\s*[:.\-]?\s*/i, '')).filter(l => l.length > 1);
+  }
+  function parseRecipePage(html, url) {
+    const doc = new DOMParser().parseFromString(html, 'text/html');
+    const meta = n => { const m = doc.querySelector(`meta[property="${n}"], meta[name="${n}"]`); return m ? m.getAttribute('content') || '' : ''; };
+    const ld = findRecipeLD(doc);
+    const out = { source: url, title: '', intro: '', time: '', serves: '', ingredients: [], steps: [], image: '', complete: false };
+    if (ld) {
+      out.title = htmlText(ld.name);
+      out.intro = htmlText(ld.description).slice(0, 220);
+      const mins = isoMinutes(ld.totalTime) || (isoMinutes(ld.prepTime) + isoMinutes(ld.cookTime));
+      out.time = mins || '';
+      const y = Array.isArray(ld.recipeYield) ? ld.recipeYield[0] : ld.recipeYield;
+      const yn = parseInt(String(y || '').match(/\d+/), 10);
+      out.serves = yn > 0 && yn < 100 ? yn : '';
+      out.ingredients = [].concat(ld.recipeIngredient || ld.ingredients || []).map(htmlText).filter(Boolean);
+      out.steps = stepsFrom(ld.recipeInstructions);
+      const img = Array.isArray(ld.image) ? ld.image[0] : ld.image;
+      out.image = (img && (img.url || img)) || '';
+      out.complete = out.ingredients.length > 0 || out.steps.length > 0;
+    }
+    if (!out.title) {
+      // títol de la pàgina: sense el nom de la web al final («Arròs amb bolets | La meva web»)
+      out.title = htmlText(meta('og:title') || (doc.querySelector('title') || {}).textContent || '').replace(/\s+[|·–—-]\s+[^|·–—-]{2,40}$/, '');
+    }
+    // sense «Receta de…» / «Recepta de…» al principi
+    out.title = out.title.replace(/^(receta|recepta|recipe)\s+(de|del|d['’]|for)\s*/i, '').trim();
+    if (out.title) out.title = out.title.charAt(0).toUpperCase() + out.title.slice(1);
+    if (!out.intro) out.intro = htmlText(meta('og:description') || meta('description')).slice(0, 220);
+    if (!out.image) out.image = meta('og:image');
+    if (typeof out.image !== 'string' || !/^https?:\/\//.test(out.image)) out.image = '';
+    return out;
+  }
+
+  /* Detecta quins bolets porta la recepta (títol + ingredients) */
+  const normWords = s => ' ' + String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[’'`·]/g, ' ').replace(/[^a-z0-9-]+/g, ' ').replace(/\s+/g, ' ') + ' ';
+  function detectSpecies(text) {
+    const hay = normWords(text);
+    const found = [];
+    const has = kw => hay.includes(' ' + normWords(kw).trim() + ' ');
+    Object.entries(window.SPECIES_KEYWORDS || {}).forEach(([id, kws]) => { if (speciesById(id) && kws.some(has)) found.push(id); });
+    // espècies pròpies de l'usuari, pel nom
+    state.species.filter(s => !s.builtin).forEach(s => { if ([s.es, s.ca, s.sci].filter(Boolean).some(has)) found.push(s.id); });
+    // si hi ha un cep concret, no cal el genèric
+    if (found.some(id => /^boletus-(aereus|pinophilus|reticulatus)$/.test(id)) && !has('cep') && !has('ceps') && !has('boleto') && !has('boletos')) {
+      return found.filter(id => id !== 'boletus-edulis');
+    }
+    return [...new Set(found)];
+  }
+
+  function openRecipeImport() {
+    const body = `
+      <label class="f"><span>${t('recipe.importUrl')}</span>
+        <input name="url" type="url" inputmode="url" placeholder="https://…" autocomplete="off" required></label>
+      <p class="muted small">${t('recipe.importHint')}</p>
+      <p class="small" id="impStatus" hidden></p>
+      <p class="err" id="err" hidden></p>
+      <button type="button" class="btn ghost small" id="impManual" hidden>${t('recipe.importManual')}</button>`;
+    const foot = `<span class="spacer"></span>
+      <button type="button" class="btn ghost" data-close>${t('common.cancel')}</button>
+      <button type="submit" class="btn primary" id="impGo">${t('recipe.importGo')}</button>`;
+    const dlg = openSheet(t('recipe.importTitle'), body, foot);
+    const form = $('form', dlg);
+    const status = $('#impStatus', dlg), err = $('#err', dlg), go = $('#impGo', dlg), manual = $('#impManual', dlg);
+    manual.onclick = () => { const u = form.url.value.trim(); dlg.close(); openRecipeEditor(null, { source: /^https?:\/\//.test(u) ? u : '' }); };
+    form.addEventListener('submit', async ev => {
+      ev.preventDefault();
+      err.hidden = true; manual.hidden = true;
+      let url = form.url.value.trim();
+      if (url && !/^https?:\/\//i.test(url)) url = 'https://' + url;
+      let okUrl = false;
+      try { const u = new URL(url); okUrl = !/\s/.test(form.url.value.trim()) && u.hostname.includes('.') && /^https?:$/.test(u.protocol); url = u.href; } catch (e) { okUrl = false; }
+      if (!okUrl) { err.textContent = t('recipe.importBadUrl'); err.hidden = false; return; }
+      status.textContent = t('recipe.importLoading'); status.hidden = false; go.disabled = true;
+      let rec;
+      try { rec = parseRecipePage(await fetchPage(url), url); }
+      catch (e) {
+        status.hidden = true; go.disabled = false;
+        err.textContent = t('recipe.importFail'); err.hidden = false; manual.hidden = false;
+        return;
+      }
+      if (!dlg.open) return;
+      // els bolets es busquen al títol i als ingredients (no a la descripció, que sovint cita sinònims)
+      rec.species = detectSpecies([rec.title, ...rec.ingredients].join(' \n '));
+      const complete = rec.complete;
+      delete rec.complete;
+      dlg.close();
+      openRecipeEditor(null, { ...rec, imported: true });
+      toast(t(complete ? (rec.species.length ? 'recipe.importOk' : 'recipe.importNoSpecies') : 'recipe.importPartial'));
+    });
+    setTimeout(() => form.url.focus(), 50);
+  }
+
   /* ---------- Editor de recetas propias ---------- */
-  function openRecipeEditor(id) {
+  function openRecipeEditor(id, prefill) {
     const existing = id ? state.recipes.find(x => x.id === id) : null;
     const preSel = plateSelection().map(s => s.id);
     const r = existing ? { ...existing } : {
       id: 'r-' + uid(), title: '', intro: '', time: '', serves: '',
-      species: preSel.length === 1 ? preSel : [], ingredients: [], steps: []
+      species: preSel.length === 1 ? preSel : [], ingredients: [], steps: [], source: '', image: '',
+      ...(prefill || {})
     };
     const chosen = new Set(r.species);
     const list = sortedSpecies(true, r.species);
     const body = `
+      ${r.source ? `<p class="small muted recipe-src">${t('recipe.source')}: <a href="${esc(r.source)}" target="_blank" rel="noopener">${esc(r.source)}</a></p>` : ''}
       <label class="f"><span>${t('recipe.titleField')}</span><input name="title" value="${esc(r.title)}" required></label>
       <label class="f"><span>${t('recipe.intro')} <i class="muted">(${t('common.optional')})</i></span><input name="intro" value="${esc(r.intro)}"></label>
       <div class="row-inline two">
@@ -2009,7 +2172,7 @@
     const foot = `<span class="spacer"></span>
       <button type="button" class="btn ghost" data-close>${t('common.cancel')}</button>
       <button type="submit" class="btn primary">${t('common.save')}</button>`;
-    const dlg = openSheet(existing ? t('recipe.edit') : t('recipe.new'), body, foot);
+    const dlg = openSheet(existing ? t('recipe.edit') : (r.imported ? t('recipe.importReview') : t('recipe.new')), body, foot);
     const form = $('form', dlg);
     $('#rSpSearch', dlg).oninput = e => {
       const q = e.target.value.trim().toLowerCase();
@@ -2027,14 +2190,17 @@
         serves: form.serves.value === '' ? '' : Math.max(0, Math.round(+form.serves.value)),
         species: $$('.pick-list input:checked', dlg).map(b => b.value),
         ingredients: lines(form.ingredients.value),
-        steps: lines(form.steps.value)
+        steps: lines(form.steps.value),
+        source: r.source || '',
+        image: r.image || ''
       };
       if (!rec.title) { err.textContent = t('recipe.errTitle'); err.hidden = false; return; }
       if (!rec.species.length) { err.textContent = t('recipe.errSpecies'); err.hidden = false; return; }
       const idx = state.recipes.findIndex(x => x.id === rec.id);
       if (idx >= 0) state.recipes[idx] = rec; else state.recipes.push(rec);
       // que la receta se vea: si ninguno de sus bolets está seleccionado, se añade el primero
-      if (Array.isArray(state.plateSel) && !rec.species.some(s => state.plateSel.includes(s))) state.plateSel = state.plateSel.concat(rec.species[0]);
+      const curSel = plateSelection().map(x => x.id);
+      if (!rec.species.some(x => curSel.includes(x))) state.plateSel = curSel.concat(rec.species[0]);
       state.plateTab = 'recipes';
       save(); dlg.close(); toast(t('common.saved')); render();
     });

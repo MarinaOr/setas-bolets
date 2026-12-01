@@ -98,3 +98,45 @@ window.SPECIES_INFO = {
   'tuber-aestivum':             { months: [5, 6, 7, 8] },
   'other':                      { months: [] }
 };
+
+/*
+ * Paraules per reconèixer cada bolet en un text (receptes importades d'internet).
+ * Sense accents i en minúscules; s'hi comparen paraules senceres.
+ */
+window.SPECIES_KEYWORDS = {
+  'boletus-edulis': ['cep', 'ceps', 'boleto', 'boletos', 'boletus', 'boletus edulis', 'porcini', 'hongo calabaza', 'hongos calabaza'],
+  'boletus-aereus': ['cep negre', 'ceps negres', 'boleto negro', 'boletos negros', 'boletus aereus'],
+  'boletus-pinophilus': ['cep de pi', 'ceps de pi', 'boleto pinicola', 'boletus pinophilus'],
+  'boletus-reticulatus': ['cep d estiu', 'ceps d estiu', 'boleto de verano', 'boletus reticulatus', 'boletus aestivalis'],
+  'lactarius-sanguifluus': ['rovello', 'rovellons', 'robellon', 'robellones', 'niscalo de sangre', 'niscalos de sangre', 'lactarius sanguifluus'],
+  'lactarius-deliciosus': ['pinetell', 'pinetells', 'niscalo', 'niscalos', 'mizcalo', 'mizcalos', 'lactarius deliciosus'],
+  'cantharellus-cibarius': ['rossinyol', 'rossinyols', 'rebozuelo', 'rebozuelos', 'chantarela', 'chantarelas', 'cantharellus'],
+  'craterellus-cornucopioides': ['trompeta de la mort', 'trompetes de la mort', 'trompeta dels morts', 'trompetes dels morts', 'trompeta de los muertos', 'trompetas de los muertos', 'craterellus cornucopioides'],
+  'craterellus-lutescens': ['camagroc', 'camagrocs', 'angula de monte', 'angulas de monte', 'craterellus lutescens'],
+  'hydnum-repandum': ['llengua de bou', 'llengues de bou', 'lengua de vaca', 'lenguas de vaca', 'hydnum'],
+  'tricholoma-terreum': ['fredolic', 'fredolics', 'negrilla', 'negrillas', 'tricholoma terreum'],
+  'tricholoma-portentosum': ['fredeluga', 'fredelugues', 'capuchina', 'capuchinas', 'tricholoma portentosum'],
+  'hygrophorus-latitabundus': ['llenega', 'llenegues', 'llanega', 'llanegas', 'hygrophorus latitabundus', 'hygrophorus limacinus'],
+  'hygrophorus-russula': ['carlet', 'carlets', 'escarlet', 'escarlets', 'higroforo rosado', 'hygrophorus russula'],
+  'hygrophorus-marzuolus': ['marcot', 'marcots', 'seta de marzo', 'setas de marzo', 'marzuelo', 'marzuelos'],
+  'calocybe-gambosa': ['moixerno', 'moixernons', 'perrechico', 'perrechicos', 'seta de san jorge', 'setas de san jorge', 'calocybe gambosa'],
+  'marasmius-oreades': ['cama-sec', 'cama-secs', 'camasec', 'camasecs', 'senderuela', 'senderuelas', 'carrerilla', 'carrerillas', 'marasmius'],
+  'pleurotus-eryngii': ['girgola de panical', 'girgoles de panical', 'seta de cardo', 'setas de cardo', 'pleurotus eryngii'],
+  'pleurotus-ostreatus': ['girgola', 'girgoles', 'seta de ostra', 'setas de ostra', 'pleurotus ostreatus'],
+  'amanita-caesarea': ['ou de reig', 'ous de reig', 'oronja', 'oronjas', 'amanita caesarea'],
+  'amanita-ponderosa': ['gurumelo', 'gurumelos', 'amanita ponderosa'],
+  'macrolepiota-procera': ['apagallums', 'parasol', 'parasoles', 'galamperna', 'galampernas', 'macrolepiota'],
+  'morchella-esculenta': ['murgola', 'murgoles', 'colmenilla', 'colmenillas', 'morilla', 'morillas', 'morchella'],
+  'russula-cyanoxantha': ['carbonera', 'carboneres', 'carboneras', 'russula cyanoxantha'],
+  'russula-virescens': ['gorro verde', 'russula virescens'],
+  'agaricus-campestris': ['camperol', 'camperols', 'champinon silvestre', 'champinones silvestres', 'agaricus campestris'],
+  'lepista-nuda': ['pimpinella morada', 'pimpinelles morades', 'pie azul', 'pies azules', 'lepista nuda'],
+  'coprinus-comatus': ['bolet de tinta', 'bolets de tinta', 'barbuda', 'barbudas', 'coprinus'],
+  'suillus-granulatus': ['molleric', 'mollerics', 'boleto granulado', 'boletos granulados', 'suillus'],
+  'armillaria-mellea': ['bolet de soca', 'bolets de soca', 'armilaria', 'seta de miel', 'setas de miel', 'armillaria'],
+  'agrocybe-aegerita': ['pollancro', 'pollancrons', 'seta de chopo', 'setas de chopo', 'agrocybe'],
+  'fistulina-hepatica': ['fetge de bou', 'lengua de buey', 'fistulina'],
+  'ramaria-spp': ['peu de rata', 'peus de rata', 'pata de gallina', 'patas de gallina', 'ramaria'],
+  'tuber-melanosporum': ['tofona negra', 'tofones negres', 'trufa negra', 'trufas negras', 'tuber melanosporum'],
+  'tuber-aestivum': ['tofona d estiu', 'tofones d estiu', 'trufa de verano', 'trufas de verano', 'tuber aestivum']
+};
