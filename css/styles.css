@@ -516,3 +516,19 @@ dialog.sheet.confirm { max-width: 440px; }
 .share-row .li-main { flex: 1; min-width: 140px; display: flex; flex-direction: column; }
 .share-row .li-main .check { margin: 4px 0 0; }
 .inbox-icon { font-size: 22px; }
+
+/* ---------- GPS ---------- */
+.gps-box { text-align: center; padding: 4px 0 8px; }
+.gps-anim { width: 54px; height: 54px; margin: 6px auto 10px; border-radius: 50%; background: color-mix(in srgb, var(--brand) 18%, transparent); display: grid; place-items: center; animation: gpsPulse 1.6s ease-in-out infinite; }
+.gps-anim span { width: 16px; height: 16px; border-radius: 50%; background: var(--brand); box-shadow: 0 0 0 3px #fff; }
+@keyframes gpsPulse { 50% { transform: scale(1.18); opacity: .7; } }
+@media (prefers-reduced-motion: reduce) { .gps-anim { animation: none; } }
+.gps-state { font-size: 15px; margin: 0 0 4px; }
+
+/* ---------- Mapes sense connexió ---------- */
+.off-map { height: 300px; min-height: 0; margin: 6px 0 4px; }
+.off-est { margin: 2px 0 10px; }
+.err-text { color: var(--danger); }
+.off-prog { margin: 6px 0 10px; }
+.off-bar { height: 8px; border-radius: 4px; background: var(--surface-2); overflow: hidden; }
+.off-bar span { display: block; height: 100%; width: 0; background: var(--brand); transition: width .2s; }

@@ -177,6 +177,7 @@
       save();
       offerLocalImport();
       render();
+      setTimeout(fixPendingNames, 4000);
       return;
     }
     if (syncFailed) return;   // no pisar cambios locales que aún no se han podido guardar
@@ -843,9 +844,8 @@
     };
     $('#newLocBtn', dlg).onclick = () => openLocation(null, useLocation);
     $('#hereBtn', dlg).onclick = async () => {
-      toast(t('location.gpsWait'));
       let p;
-      try { p = await getPosition(); } catch (e) { toast(gpsErrText(e)); return; }
+      try { p = await getPosition(); } catch (e) { gpsFail(e); return; }
       const near = nearestLocation(p.lat, p.lng, NEAR_M);
       if (near) { useLocation(near.loc); toast(t('location.nearbySelected', { n: near.loc.name, d: Math.round(near.d) })); return; }
       openLocation(null, useLocation, { lat: p.lat.toFixed(5), lng: p.lng.toFixed(5) });
@@ -1002,7 +1002,7 @@
       suggestSoon();
     };
     // --- suggeriment automàtic de nom i zona
-    const auto = { name: '', area: '' };   // valors que hem omplert nosaltres
+    const auto = { name: '', area: '', prov: '' };   // valors que hem omplert nosaltres (prov = nom provisional)
     const canFill = f => !form[f].value.trim() || form[f].value === auto[f];
     const fill = (f, v) => { if (v && canFill(f)) { form[f].value = v; auto[f] = v; } };
     const note = (txt) => { const n = $('#geoNote', dlg); n.textContent = txt || ''; n.hidden = !txt; };
@@ -1016,15 +1016,20 @@
         // sense connexió o sense permís: zona de la meva ubicació més propera (no s'envia res)
         const near = nearestLocation(ll[0], ll[1], 15000);
         if (near && near.loc.area) fill('area', near.loc.area);
+        // nom provisional perquè es pugui desar de seguida (sense cobertura); quan n'hi hagi
+        // es canvia pel nom del lloc segons el mapa
+        if (!existing && canFill('name')) { fill('name', uniqueLocName(provisionalName(), l.id)); auto.prov = form.name.value; }
         if (state.geoSuggest === false) return;
+        const provNote = () => note(auto.prov && form.name.value === auto.prov ? t('location.provNote') : '');
+        if (!navigator.onLine) { provNote(); return; }
         note(t('location.suggesting'));
         const sug = await suggestPlace(ll[0], ll[1]);
         if (seq !== geoSeq || !dlg.open) return;
-        if (sug) {
+        if (sug && (sug.name || sug.area)) {
           fill('name', uniqueLocName(sug.name, l.id));
           fill('area', sug.area);
-          note(sug.name || sug.area ? t('location.suggested') : '');
-        } else note('');
+          note(t('location.suggested'));
+        } else provNote();
       }, 700);
     };
     loadLeaflet().then(L => {
@@ -1045,9 +1050,8 @@
     dlg.addEventListener('close', () => { if (map) { map.remove(); map = null; } });
     [form.lat, form.lng].forEach(i => i.addEventListener('input', () => { placeMarker(true); updateLink(); suggestSoon(); }));
     $('#gps', dlg).onclick = async () => {
-      toast(t('location.gpsWait'));
       try { const p = await getPosition(); setPoint(p.lat, p.lng, true); }
-      catch (e) { toast(gpsErrText(e)); }
+      catch (e) { gpsFail(e); }
     };
     $('#clearCoords', dlg).onclick = async () => {
       if (!getLL() || !(await confirmBox(t('location.clearCoordsConfirm')))) return;
@@ -1109,6 +1113,8 @@
       if (!name) { const e = $('#err', dlg); e.textContent = t('location.errName'); e.hidden = false; return; }
       const ll = getLL();
       const rec = { id: l.id, name, area: form.area.value.trim(), lat: ll ? form.lat.value : '', lng: ll ? form.lng.value : '' };
+      // nom provisional (sense cobertura): es canviarà sol pel nom del lloc quan hi hagi connexió
+      if (ll && state.geoSuggest !== false && ((auto.prov && name === auto.prov) || (l.pendingName && name === l.name))) rec.pendingName = true;
       const idx = state.locations.findIndex(x => x.id === l.id);
       if (idx >= 0) state.locations[idx] = rec; else state.locations.push(rec);
       save(); dlg.close(); toast(t('common.saved'));
@@ -1124,12 +1130,15 @@
     const la = (+lat).toFixed(3), lo = (+lng).toFixed(3);
     const key = `${state.lang}:${la},${lo}`;
     if (geoCache.has(key)) return geoCache.get(key);
+    if (!navigator.onLine) return null;
     const waitMs = Math.max(0, geoLast + 1100 - Date.now());
     if (waitMs) await new Promise(r => setTimeout(r, waitMs));
     geoLast = Date.now();
     try {
       const q = new URLSearchParams({ format: 'jsonv2', lat: la, lon: lo, zoom: '14', addressdetails: '1', 'accept-language': state.lang });
-      const r = await fetch('https://nominatim.openstreetmap.org/reverse?' + q);
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 8000);   // amb poca cobertura no s'espera més
+      const r = await fetch('https://nominatim.openstreetmap.org/reverse?' + q, { signal: ctrl.signal }).finally(() => clearTimeout(timer));
       if (!r.ok) return null;
       const j = await r.json();
       const a = (j && j.address) || {};
@@ -1169,6 +1178,44 @@
       return { name, area, lat: x.lat, lng: x.lon, zoom, sub: [x.type && t('place.' + x.type) !== 'place.' + x.type ? t('place.' + x.type) : '', town !== name ? town : '', area].filter(Boolean).join(' · ') };
     });
   }
+  function provisionalName() {
+    const d = new Date();
+    return t('location.provName', {
+      d: d.toLocaleDateString(locale(), { day: 'numeric', month: 'short' }),
+      h: d.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' })
+    });
+  }
+  /* Ubicacions desades sense cobertura amb nom provisional: quan torna la connexió, nom i zona segons el mapa */
+  let fixingNames = false;
+  async function fixPendingNames() {
+    if (fixingNames || viewing || !['local', 'cloud'].includes(mode) || state.geoSuggest === false || !navigator.onLine) return;
+    const st = state;
+    const list = st.locations.filter(l => l.pendingName && hasCoords(l));
+    if (!list.length) return;
+    fixingNames = true;
+    let changed = 0;
+    try {
+      for (const l of list) {
+        const sug = await suggestPlace(l.lat, l.lng);
+        if (state !== st || viewing) return;           // ha canviat l'usuari o la vista
+        if (!sug) break;                                 // encara sense connexió
+        const cur = st.locations.find(x => x.id === l.id);
+        if (!cur || !cur.pendingName || cur.name !== l.name) continue;   // l'has canviat mentrestant
+        const upd = { ...cur };
+        delete upd.pendingName;
+        if (sug.name) upd.name = uniqueLocName(sug.name, cur.id);
+        if (!upd.area && sug.area) upd.area = sug.area;
+        st.locations = st.locations.map(x => (x.id === cur.id ? upd : x));
+        changed++;
+      }
+    } finally { fixingNames = false; }
+    if (changed && state === st && !viewing) {
+      save();
+      toast(t(changed === 1 ? 'location.namesFixed1' : 'location.namesFixed', { n: changed }));
+      if (['catalog', 'records'].includes(state.tab) && !document.querySelector('dialog[open]')) render();
+    }
+  }
+  window.addEventListener('online', () => setTimeout(fixPendingNames, 2000));
   function uniqueLocName(name, selfId) {
     if (!name) return '';
     const taken = new Set(state.locations.filter(x => x.id !== selfId).map(x => x.name.trim().toLowerCase()));
@@ -1193,17 +1240,60 @@
   }
 
   /* ---------- GPS i proximitat ---------- */
+  /*
+   * El GPS funciona sense cobertura mòbil (només fa servir els satèl·lits), però al bosc i sense dades
+   * pot trigar uns minuts a trobar-los. Es mostra el progrés i la precisió, i es pot fer servir la
+   * millor posició obtinguda fins al moment.
+   */
+  const GPS_GOOD_M = 25, GPS_MAX_MS = 180000;
   function getPosition() {
     return new Promise((resolve, reject) => {
       if (!navigator.geolocation) { reject({ code: -1 }); return; }
-      navigator.geolocation.getCurrentPosition(
-        p => resolve({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy }),
-        reject,
-        { enableHighAccuracy: true, timeout: 20000, maximumAge: 30000 }
-      );
+      let best = null, done = false, watchId = null, tick = null;
+      const t0 = Date.now();
+      const dlg = openSheet(t('gps.title'), `
+        <div class="gps-box">
+          <div class="gps-anim" aria-hidden="true"><span></span></div>
+          <p class="gps-state" id="gpsState" aria-live="polite">${t('gps.searching')}</p>
+          <p class="muted small" id="gpsTime"></p>
+          <p class="muted small">${t('gps.hint')}</p>
+        </div>`,
+        `<span class="spacer"></span>
+         <button type="button" class="btn ghost" data-close>${t('common.cancel')}</button>
+         <button type="submit" class="btn primary" id="gpsUse" disabled>${t('gps.use')}</button>`);
+      dlg.classList.add('confirm');
+      const finish = (ok, val) => {
+        if (done) return;
+        done = true;
+        if (watchId !== null) navigator.geolocation.clearWatch(watchId);
+        clearInterval(tick);
+        if (dlg.open) dlg.close();
+        if (ok) resolve(val); else reject(val);
+      };
+      const show = () => {
+        if (done) return;
+        $('#gpsTime', dlg).textContent = t('gps.elapsed', { s: Math.round((Date.now() - t0) / 1000) });
+        if (best) {
+          $('#gpsState', dlg).textContent = t('gps.accuracy', { m: Math.round(best.acc) });
+          $('#gpsUse', dlg).disabled = false;
+        }
+        if (Date.now() - t0 > GPS_MAX_MS) { if (best) finish(true, best); else finish(false, { code: 3 }); }
+      };
+      tick = setInterval(show, 1000);
+      $('form', dlg).addEventListener('submit', ev => { ev.preventDefault(); if (best) finish(true, best); });
+      dlg.addEventListener('close', () => finish(false, { code: 'cancel' }));
+      watchId = navigator.geolocation.watchPosition(p => {
+        const fix = { lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy || 9999 };
+        if (!best || fix.acc <= best.acc) best = fix;
+        show();
+        if (best.acc <= GPS_GOOD_M) setTimeout(() => finish(true, best), 700);
+      }, e => {
+        if (e.code === 1) finish(false, e);   // sense permís; si només tarda, es continua esperant
+      }, { enableHighAccuracy: true, maximumAge: 30000, timeout: GPS_MAX_MS });
     });
   }
-  const gpsErrText = e => t(e && e.code === 1 ? 'location.gpsDenied' : 'location.gpsErr');
+  const gpsErrText = e => (e && e.code === 'cancel' ? '' : t(e && e.code === 1 ? 'location.gpsDenied' : e && e.code === 3 ? 'gps.noSignal' : 'location.gpsErr'));
+  const gpsFail = e => { const m = gpsErrText(e); if (m) toast(m); };
   function distanceM(lat1, lng1, lat2, lng2) {
     const R = 6371000, rad = x => x * Math.PI / 180;
     const dLat = rad(lat2 - lat1), dLng = rad(lng2 - lng1);
@@ -1222,9 +1312,8 @@
 
   /* Crea una ubicació on sóc ara (o proposa la que ja hi ha a prop) */
   async function addLocationHere(onSaved) {
-    toast(t('location.gpsWait'));
     let p;
-    try { p = await getPosition(); } catch (e) { toast(gpsErrText(e)); return; }
+    try { p = await getPosition(); } catch (e) { gpsFail(e); return; }
     const near = nearestLocation(p.lat, p.lng, NEAR_M);
     if (near) { toast(t('location.nearbyExists', { n: near.loc.name })); openLocation(near.loc.id, onSaved); return; }
     openLocation(null, onSaved, { lat: p.lat.toFixed(5), lng: p.lng.toFixed(5) });
@@ -1510,7 +1599,8 @@
       html += `<button class="btn ghost block" id="addLoc" type="button">${t('catalog.addLocation')}</button>
         <button class="btn ghost block" id="impLoc" type="button">⇪ ${t('catalog.importLocations')}</button>
         <input type="file" id="locFile" hidden>
-        <p class="muted small">${t('catalog.importHint')}</p>`;
+        <p class="muted small">${t('catalog.importHint')}</p>
+        <button class="btn ghost block" id="offMaps" type="button">🗺️ ${t('offline.title')}</button>`;
     }
     v.innerHTML = html;
     $$('[data-ct]', v).forEach(b => b.onclick = () => { state.catalogTab = b.dataset.ct; save(); render(); });
@@ -1531,6 +1621,7 @@
       renderLocationsMap($('#locsMap', v));
       $('#impLoc', v).onclick = () => $('#locFile', v).click();
       $('#locFile', v).onchange = e => { importLocationsFile(e.target.files[0]); e.target.value = ''; };
+      $('#offMaps', v).onclick = openOfflineMaps;
     }
   }
 
@@ -1588,6 +1679,11 @@
         <p class="muted small">${t('settings.geoSuggestHint')}</p>
       </section>
       <section class="card pad">
+        <h3>🗺️ ${t('offline.title')}</h3>
+        <p class="muted small">${t('offline.settingsHint')}</p>
+        <button class="btn ghost block" id="offMapsS" type="button">${t('offline.open')}</button>
+      </section>
+      <section class="card pad">
         <h3>${t('settings.campaigns')}</h3>
         <p class="muted small">${t('settings.campaignsHint')}</p>
         <div id="campList">${campaigns().map(campRowHTML).join('')}</div>
@@ -1638,6 +1734,7 @@
       wireCampRows();
       $$('.camp-name', v).pop().focus();
     };
+    $('#offMapsS', v).onclick = openOfflineMaps;
     $('#saveCamps', v).onclick = () => {
       const list = $$('.camp-row', v).map(r => ({
         id: r.dataset.id, name: $('.camp-name', r).value.trim(),
@@ -2274,11 +2371,219 @@
     });
     return leafletP;
   }
-  function addTiles(L, map) {
-    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  /*
+   * Mapa base: topogràfic de l'IGN (camins, pistes i corbes de nivell de tot Espanya; es pot descarregar
+   * per fer-lo servir sense cobertura) o OpenStreetMap. Es recorda l'elecció en aquest dispositiu.
+   */
+  const IGN_TPL = 'https://www.ign.es/wmts/mapa-raster?service=WMTS&request=GetTile&version=1.0.0&format=image/jpeg&layer=MTN&tilematrixset=GoogleMapsCompatible&style=default&tilematrix={z}&tilerow={y}&tilecol={x}';
+  const ignUrl = (z, x, y) => IGN_TPL.replace('{z}', z).replace('{y}', y).replace('{x}', x);
+  const BASE_KEY = 'gulets-basemap';
+  function addTiles(L, map, only) {
+    const ign = L.tileLayer(IGN_TPL, {
+      maxZoom: 18, maxNativeZoom: 17,
+      attribution: '&copy; <a href="https://www.ign.es" target="_blank" rel="noopener">IGN</a> (CC BY 4.0)'
+    });
+    if (only === 'ign') { ign.addTo(map); return; }
+    const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       maxZoom: 18,
       attribution: '&copy; <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>'
-    }).addTo(map);
+    });
+    let pref = 'ign';
+    try { pref = navigator.onLine ? localStorage.getItem(BASE_KEY) || 'ign' : 'ign'; } catch (e) { /* sense emmagatzematge */ }
+    (pref === 'osm' ? osm : ign).addTo(map);
+    L.control.layers({ [t('map.topo')]: ign, OpenStreetMap: osm }, null, { position: 'topright' }).addTo(map);
+    map.on('baselayerchange', e => { try { localStorage.setItem(BASE_KEY, e.layer === osm ? 'osm' : 'ign'); } catch (err) { /* res */ } });
+  }
+
+  /* ---------- Mapes sense connexió ----------
+   * Es descarreguen les tessel·les del mapa topogràfic de l'IGN de la zona visible (nivells 8 a 16, o 17
+   * amb més detall) i es desen en aquest dispositiu (Cache Storage «gulets-tiles»). El service worker les
+   * serveix quan no hi ha cobertura. La llista de zones es desa només en aquest dispositiu.
+   */
+  const TILE_CACHE = 'gulets-tiles';
+  const AREAS_KEY = 'gulets-offline-areas';
+  const OFF_MIN_Z = 8, OFF_MAX_TILES = 6000, TILE_KB = 22;
+  const readAreas = () => { try { return JSON.parse(localStorage.getItem(AREAS_KEY)) || []; } catch (e) { return []; } };
+  const writeAreas = a => { try { localStorage.setItem(AREAS_KEY, JSON.stringify(a)); } catch (e) { /* ple */ } };
+  const lng2x = (lng, z) => Math.min(2 ** z - 1, Math.max(0, Math.floor((lng + 180) / 360 * 2 ** z)));
+  const lat2y = (lat, z) => {
+    const r = Math.max(-85, Math.min(85, lat)) * Math.PI / 180;
+    return Math.min(2 ** z - 1, Math.max(0, Math.floor((1 - Math.asinh(Math.tan(r)) / Math.PI) / 2 * 2 ** z)));
+  };
+  function tileRanges(b, maxZ) {
+    const out = [];
+    for (let z = OFF_MIN_Z; z <= maxZ; z++) out.push({ z, x0: lng2x(b.w, z), x1: lng2x(b.e, z), y0: lat2y(b.n, z), y1: lat2y(b.s, z) });
+    return out;
+  }
+  const countTiles = (b, maxZ) => tileRanges(b, maxZ).reduce((a, r) => a + (r.x1 - r.x0 + 1) * (r.y1 - r.y0 + 1), 0);
+  function areaTiles(b, maxZ) {
+    const out = [];
+    tileRanges(b, maxZ).forEach(r => { for (let x = r.x0; x <= r.x1; x++) for (let y = r.y0; y <= r.y1; y++) out.push(ignUrl(r.z, x, y)); });
+    return out;
+  }
+  const fmtMB = bytes => (bytes / 1048576).toLocaleString(locale(), { maximumFractionDigits: bytes < 10485760 ? 1 : 0 }) + ' MB';
+  // esborra les tessel·les que ja no són de cap zona desada
+  async function cleanTiles() {
+    const keep = new Set(readAreas().flatMap(a => areaTiles(a.b, a.maxZ)));
+    const cache = await caches.open(TILE_CACHE);
+    const keys = await cache.keys();
+    await Promise.all(keys.filter(k => !keep.has(k.url)).map(k => cache.delete(k)));
+  }
+  function fetchTile(u) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 20000);
+    return fetch(u, { mode: 'cors', signal: ctrl.signal }).finally(() => clearTimeout(timer));
+  }
+
+  function openOfflineMaps() {
+    if (!('caches' in window)) { toast(t('offline.unsupported')); return; }
+    let map = null, areaLayer = null, busy = null;
+    const body = `
+      <p class="muted small">${t('offline.intro')}</p>
+      <div id="offMap" class="map off-map" role="application" aria-label="${t('offline.title')}"></div>
+      <p class="small off-est" id="offEst"></p>
+      <label class="f"><span>${t('offline.name')}</span><input name="aname" maxlength="60" autocomplete="off"></label>
+      <label class="check"><input type="checkbox" name="detail"> <span>${t('offline.detail')}</span></label>
+      <div class="off-prog" id="offProg" hidden><div class="off-bar"><span id="offBar"></span></div><p class="small" id="offProgTxt" aria-live="polite"></p></div>
+      <h3>${t('offline.saved')}</h3>
+      <ul class="list" id="offList"></ul>
+      <p class="muted small" id="offUsage"></p>`;
+    const foot = `<span class="spacer"></span>
+      <button type="button" class="btn ghost" data-close>${t('common.close')}</button>
+      <button type="submit" class="btn primary" id="offGo">⬇ ${t('offline.download')}</button>`;
+    const dlg = openSheet(t('offline.title'), body, foot);
+    const form = $('form', dlg);
+    const goBtn = $('#offGo', dlg);
+    form.aname.value = t('offline.defaultName', { n: readAreas().length + 1 });
+
+    const curBounds = () => { const b = map.getBounds(); return { s: b.getSouth(), w: b.getWest(), n: b.getNorth(), e: b.getEast() }; };
+    const maxZ = () => (form.detail.checked ? 17 : 16);
+    const estimate = () => {
+      if (!map || busy) return;
+      const n = countTiles(curBounds(), maxZ());
+      const est = $('#offEst', dlg);
+      if (n > OFF_MAX_TILES) { est.textContent = t('offline.tooBig'); est.classList.add('err-text'); goBtn.disabled = true; return; }
+      est.classList.remove('err-text');
+      est.textContent = t('offline.estimate', { n: fmtInt(n), mb: fmtMB(n * TILE_KB * 1024) });
+      goBtn.disabled = !navigator.onLine;
+      if (!navigator.onLine) est.textContent += ' · ' + t('offline.needNet');
+    };
+    form.detail.onchange = estimate;
+
+    const drawAreas = () => {
+      if (!map) return;
+      if (areaLayer) areaLayer.remove();
+      areaLayer = window.L.layerGroup(readAreas().map(a => window.L.rectangle([[a.b.s, a.b.w], [a.b.n, a.b.e]],
+        { color: '#2f5d3a', weight: 2, fillOpacity: 0.08, interactive: false }))).addTo(map);
+    };
+    const usage = () => {
+      if (navigator.storage && navigator.storage.estimate) navigator.storage.estimate()
+        .then(e => { const el = $('#offUsage', dlg); if (el) el.textContent = t('offline.usage', { mb: fmtMB(e.usage || 0) }); }).catch(() => {});
+    };
+    const renderList = () => {
+      const areas = readAreas();
+      const ul = $('#offList', dlg);
+      ul.innerHTML = areas.length ? areas.map(a => `<li class="row-del">
+          <button type="button" class="list-item" data-view="${esc(a.id)}">
+            <span class="pin" aria-hidden="true">🗺️</span>
+            <span class="li-main"><span class="li-title">${esc(a.name)}</span>
+              <span class="li-sub">${t('offline.areaInfo', { n: fmtInt(a.tiles), mb: fmtMB(a.bytes || 0), d: new Date(a.date).toLocaleDateString(locale()) })}${a.failed ? ' · ⚠ ' + t('offline.someFailed', { n: a.failed }) : ''}</span></span>
+          </button>
+          <button class="icon-btn del-x" data-offdel="${esc(a.id)}" type="button" aria-label="${t('common.delete')} ${esc(a.name)}" title="${t('common.delete')}">
+            <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button></li>`).join('') : `<li class="muted small pad-li">${t('offline.none')}</li>`;
+      $$('[data-view]', ul).forEach(b => b.onclick = () => {
+        const a = readAreas().find(x => x.id === b.dataset.view);
+        if (a && map) map.fitBounds([[a.b.s, a.b.w], [a.b.n, a.b.e]]);
+      });
+      $$('[data-offdel]', ul).forEach(b => b.onclick = async () => {
+        const a = readAreas().find(x => x.id === b.dataset.offdel);
+        if (!a || busy || !(await confirmBox(t('offline.deleteConfirm', { n: a.name })))) return;
+        writeAreas(readAreas().filter(x => x.id !== a.id));
+        await cleanTiles().catch(() => {});
+        toast(t('common.deleted'));
+        if (dlg.open) { renderList(); drawAreas(); usage(); }
+      });
+      usage();
+    };
+    renderList();
+
+    loadLeaflet().then(L => {
+      if (!dlg.open) return;
+      map = L.map($('#offMap', dlg));
+      addTiles(L, map, 'ign');
+      const areas = readAreas();
+      const pts = state.locations.filter(hasCoords).map(x => [+x.lat, +x.lng]);
+      if (pts.length) map.fitBounds(pts, { padding: [24, 24], maxZoom: 13 });
+      else if (areas.length) { const a = areas[areas.length - 1]; map.fitBounds([[a.b.s, a.b.w], [a.b.n, a.b.e]]); }
+      else map.setView([41.7, 1.8], 8);
+      drawAreas();
+      map.on('moveend zoomend', estimate);
+      setTimeout(() => { if (map) { map.invalidateSize(); estimate(); } }, 200);
+    }).catch(() => { const el = $('#offMap', dlg); el.classList.add('map-err'); el.innerHTML = `<p class="muted">${t('dash.mapLoadErr')}</p>`; goBtn.disabled = true; });
+    dlg.addEventListener('close', () => { if (busy) busy.cancel = true; if (map) { map.remove(); map = null; } });
+
+    form.addEventListener('submit', async ev => {
+      ev.preventDefault();
+      if (busy) { busy.cancel = true; return; }          // durant la descàrrega el botó fa d'«Atura»
+      if (!map) return;
+      const b = curBounds(), mz = maxZ();
+      const urls = areaTiles(b, mz);
+      if (urls.length > OFF_MAX_TILES || !navigator.onLine) { estimate(); return; }
+      const name = form.aname.value.trim() || t('offline.defaultName', { n: readAreas().length + 1 });
+      if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+      const job = busy = { cancel: false };
+      goBtn.textContent = t('offline.stop');
+      $('#offProg', dlg).hidden = false;
+      const bar = $('#offBar', dlg), txt = $('#offProgTxt', dlg);
+      let cache;
+      try { cache = await caches.open(TILE_CACHE); } catch (e) { busy = null; toast(t('offline.storageErr')); return; }
+      let done = 0, failed = 0, bytes = 0, next = 0, fullErr = false;
+      const progress = () => {
+        bar.style.width = (100 * done / urls.length).toFixed(1) + '%';
+        txt.textContent = t('offline.progress', { d: fmtInt(done), n: fmtInt(urls.length), mb: fmtMB(bytes) });
+      };
+      progress();
+      const worker = async () => {
+        while (next < urls.length && !job.cancel && !fullErr) {
+          const u = urls[next++];
+          try {
+            const hit = await cache.match(u);
+            if (hit) bytes += +(hit.headers.get('Content-Length') || TILE_KB * 1024);
+            else {
+              let res = await fetchTile(u).catch(() => null);
+              if (!res || !res.ok) res = await fetchTile(u);   // un segon intent
+              if (!res.ok) throw new Error('tile');
+              const blob = await res.blob();
+              bytes += blob.size;
+              try {
+                await cache.put(u, new Response(blob, { headers: { 'Content-Type': res.headers.get('Content-Type') || 'image/jpeg', 'Content-Length': String(blob.size) } }));
+              } catch (e) { fullErr = true; throw e; }       // dispositiu ple
+            }
+          } catch (e) { failed++; }
+          done++;
+          if (done % 5 === 0 || done === urls.length) progress();
+        }
+      };
+      await Promise.all(Array.from({ length: 6 }, worker));
+      progress();
+      busy = null;
+      if (!dlg.open && !job.cancel) { /* s'ha tancat: es desa igualment */ }
+      if (job.cancel || fullErr) {
+        await cleanTiles().catch(() => {});
+        toast(fullErr ? t('offline.storageErr') : t('offline.cancelled'));
+      } else {
+        const areas = readAreas();
+        areas.push({ id: uid(), name, b, maxZ: mz, tiles: urls.length - failed, bytes, failed, date: Date.now() });
+        writeAreas(areas);
+        toast(failed ? t('offline.doneSome', { n: failed }) : t('offline.done', { n: name }));
+      }
+      if (!dlg.open) return;
+      goBtn.textContent = '⬇ ' + t('offline.download');
+      $('#offProg', dlg).hidden = true;
+      form.aname.value = t('offline.defaultName', { n: readAreas().length + 1 });
+      renderList(); drawAreas(); estimate();
+    });
   }
   function pinIcon() {
     return window.L.divIcon({
@@ -2905,6 +3210,7 @@
       state = normalize(readLocal(STORE_KEY) || {});
       if (purgeDemo(state)) save();
       render();
+      setTimeout(fixPendingNames, 4000);
     },
     showLogin(api) {
       mode = 'login';
@@ -2969,5 +3275,13 @@
 
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     navigator.serviceWorker.register('sw.js').catch(() => {});
+    // L'app s'obre des de la còpia del dispositiu (encara que no hi hagi cobertura). Quan hi ha una
+    // versió nova, el service worker la baixa en segon pla i aquí es recarrega si no s'està editant res.
+    let hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController) { hadController = true; return; }
+      if (!document.querySelector('dialog[open]')) location.reload();
+      else toast(t('app.updated'));
+    });
   }
 })();
