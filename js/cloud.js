@@ -157,7 +157,7 @@ async function start() {
       /*
        * Enviar una ubicació o una recepta a un amic: queda a users/{amic}/inbox/{id}
        * fins que l'accepta (se'n fa una còpia) o la descarta. Les regles només ho permeten
-       * si el destinatari és a la meva llista d'amics.
+       * si som amics: ell és a la meva llista o jo a la seva.
        */
       sendToFriend(fid, item) {
         const id = 'i-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);

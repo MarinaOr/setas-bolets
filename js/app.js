@@ -357,9 +357,17 @@
   function toast(msg) {
     const el = $('#toast');
     el.textContent = msg;
+    // a la capa superior del navegador: si no, queda tapat per les fitxes obertes (dialog)
+    if (el.showPopover) {
+      el.popover = 'manual';
+      try { if (el.matches(':popover-open')) el.hidePopover(); el.showPopover(); } catch (e) { /* navegador antic */ }
+    }
     el.classList.add('show');
     clearTimeout(toast._t);
-    toast._t = setTimeout(() => el.classList.remove('show'), 2200);
+    toast._t = setTimeout(() => {
+      el.classList.remove('show');
+      try { if (el.hidePopover) el.hidePopover(); } catch (e) { /* ja tancat */ }
+    }, Math.max(2200, String(msg).length * 55));
   }
 
   /* Registros "planos" (una fila por especie y salida) */
@@ -603,7 +611,23 @@
       case 'friends': renderFriends(v); break;
       default: renderRecords(v);
     }
+    updateInboxBanner();
   }
+  /* Avís a dalt de qualsevol pantalla quan un amic t'ha enviat alguna cosa */
+  function updateInboxBanner() {
+    const old = $('#inboxBanner');
+    if (old) old.remove();
+    if (mode !== 'cloud' || viewing || state.tab === 'friends' || !inbox.length) return;
+    const b = document.createElement('div');
+    b.className = 'banner';
+    b.id = 'inboxBanner';
+    b.innerHTML = `<p>📥 ${inboxText(inbox)}</p><button class="btn small primary" type="button">${t('friends.see')}</button>`;
+    $('button', b).onclick = () => go('friends');
+    $('#view').prepend(b);
+  }
+  const inboxText = items => (items.length === 1
+    ? t(items[0].type === 'location' ? 'friends.gotLocation' : 'friends.gotRecipe', { n: esc(items[0].fromName || items[0].fromEmail || '?') })
+    : t('friends.gotMany', { n: items.length }));
 
   /* ------------------------------------------------------------------ */
   /* Vista: acceso (iniciar sesión / crear cuenta)                        */
@@ -1937,7 +1961,7 @@
         <button class="btn ghost grow" id="importRecipe" type="button">${t('recipe.importBtn')}</button>
       </div>` : ''}`;
 
-    if (!sel.length) {
+    if (!sel.length && sub === 'props') {
       html += `<section class="empty"><p>${t('plate.empty')}</p>
         <button class="btn primary" id="pickSp2" type="button">${t('plate.choose')}</button></section>`;
     } else if (sub === 'props') {
@@ -1979,9 +2003,11 @@
         return `<button class="card recipe-card" data-recipe="${esc(r.id)}" type="button">
           <span class="li-title">${esc(R.title)}${r.custom ? ` <span class="badge">${t('recipe.custom')}</span>` : ''}</span>
           ${R.intro ? `<span class="li-sub">${esc(R.intro)}</span>` : ''}
+          ${r.custom && !r.mixed ? `<span class="li-sub">🍄 ${esc((r.species || []).map(speciesById).filter(Boolean).map(spName).join(', ') || t('recipe.noSpecies'))}</span>` : ''}
           ${recipeMeta(r)}
         </button>`;
       };
+      if (!sel.length) html += `<p class="muted small">${t('plate.empty')}</p>`;
       sel.forEach(s => {
         const rs = recipesFor(s.id);
         html += `<section class="plate-group">
@@ -1995,6 +2021,15 @@
         html += `<section class="plate-group">
           <h3 class="plate-gh mixed">🍄 ${t('plate.mixed')} <span class="muted small">· ${mixed.length}</span></h3>
           ${mixed.map(card).join('')}
+        </section>`;
+      }
+      // receptes pròpies de bolets que ara no estan seleccionats (o que ja no existeixen): que no desapareguin
+      const selIds = new Set(sel.map(s => s.id));
+      const rest = allRecipes().filter(r => r.custom && !r.mixed && !(r.species || []).some(id => selIds.has(id)));
+      if (rest.length) {
+        html += `<section class="plate-group">
+          <h3 class="plate-gh mixed">📒 ${t('plate.otherMine')} <span class="muted small">· ${rest.length}</span></h3>
+          ${rest.map(card).join('')}
         </section>`;
       }
     }
@@ -2074,12 +2109,12 @@
       ${recipeMeta(r, 'p')}
       ${srcHost ? `<p class="small">${t('recipe.source')}: <a href="${esc(r.source)}" target="_blank" rel="noopener">${esc(srcHost)} ↗</a></p>` : ''}
       <h4>${t('recipe.species')}</h4>
-      ${r.mixed ? `<p class="small">${t('recipe.mixedHint')}</p>` : ''}
-      <div class="tags">${(r.mixed ? (r.suggested || []) : r.species).map(sid => { const s = speciesById(sid); return s ? `<button type="button" class="tag tag-btn" data-sp="${esc(sid)}">${esc(spName(s))}</button>` : ''; }).join('')}</div>
+      ${r.mixed ? `<p class="small">${t((r.suggested || []).length ? 'recipe.mixedHint' : 'plate.mixed')}</p>` : ''}
+      <div class="tags">${(r.mixed ? (r.suggested || []) : (r.species || [])).map(sid => { const s = speciesById(sid); return s ? `<button type="button" class="tag tag-btn" data-sp="${esc(sid)}">${esc(spName(s))}</button>` : ''; }).join('')}</div>
       ${ings.length ? `<h4>${t('recipe.ingredients')}</h4><ul class="ingredients">${ings.map(i => `<li>${esc(i)}</li>`).join('')}</ul>` : ''}
       ${steps.length ? `<h4>${t('recipe.steps')}</h4><ol class="steps">${steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>` : ''}
       <p class="plate-note">💡 ${t('recipe.tip')}</p>
-      ${r.custom && mode === 'cloud' ? `<button type="button" class="btn ghost block" id="shareRecipe">${t('friends.shareBtn')}</button>` : ''}`;
+      ${mode === 'cloud' ? `<button type="button" class="btn ghost block" id="shareRecipe">${t('friends.shareBtn')}</button>` : ''}`;
     const foot = r.custom
       ? `<button type="button" class="btn danger ghost" id="rDel">${t('common.delete')}</button>
          <span class="spacer"></span>
@@ -2088,9 +2123,15 @@
       : `<span class="spacer"></span><button type="button" class="btn primary" data-close>${t('common.close')}</button>`;
     const dlg = openSheet(R.title, body, foot);
     $$('[data-sp]', dlg).forEach(b => b.onclick = () => openSpeciesDetail(b.dataset.sp));
-    if ($('#shareRecipe', dlg)) $('#shareRecipe', dlg).onclick = () => shareWithFriends({ type: 'recipe', data: {
-      title: r.title, intro: r.intro || '', time: r.time || '', serves: r.serves || '', species: r.species || [],
-      ingredients: r.ingredients || [], steps: r.steps || [], source: r.source || '', image: r.image || '' } }, r.title);
+    if ($('#shareRecipe', dlg)) $('#shareRecipe', dlg).onclick = () => {
+      const ids = r.species || [];
+      shareWithFriends({ type: 'recipe', data: {
+        title: R.title, intro: R.intro || '', time: r.time || '', serves: r.serves || '', species: ids, mixed: !!r.mixed,
+        // noms dels bolets: l'amic pot no tenir les espècies que has creat tu
+        speciesNames: ids.map(speciesById).filter(Boolean).map(x => ({ id: x.id, es: x.es || '', ca: x.ca || '', sci: x.sci || '' })),
+        ingredients: R.ingredients || [], steps: R.steps || [], source: r.source || '', image: r.image || '',
+        builtin: r.custom ? '' : r.id } }, R.title);
+    };
     if (r.custom) {
       $('#rEdit', dlg).onclick = () => { dlg.close(); openRecipeEditor(id); };
       $('#rDel', dlg).onclick = async () => {
@@ -2198,18 +2239,36 @@
   /* Detecta quins bolets porta la recepta (títol + ingredients) */
   const normWords = s => ' ' + String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
     .replace(/[’'`·]/g, ' ').replace(/[^a-z0-9-]+/g, ' ').replace(/\s+/g, ' ') + ' ';
-  function detectSpecies(text) {
-    const hay = normWords(text);
-    const found = [];
-    const has = kw => hay.includes(' ' + normWords(kw).trim() + ' ');
-    Object.entries(window.SPECIES_KEYWORDS || {}).forEach(([id, kws]) => { if (speciesById(id) && kws.some(has)) found.push(id); });
-    // espècies pròpies de l'usuari, pel nom
-    state.species.filter(s => !s.builtin).forEach(s => { if ([s.es, s.ca, s.sci].filter(Boolean).some(has)) found.push(s.id); });
-    // si hi ha un cep concret, no cal el genèric
-    if (found.some(id => /^boletus-(aereus|pinophilus|reticulatus)$/.test(id)) && !has('cep') && !has('ceps') && !has('boleto') && !has('boletos')) {
-      return found.filter(id => id !== 'boletus-edulis');
-    }
-    return [...new Set(found)];
+  /* Primer els noms més llargs, i un cop trobats es treuen del text: «boletos granulados» no és un cep,
+     ni «gírgola de panical» una gírgola. */
+  function scanSpecies(text) {
+    let hay = normWords(text);
+    const words = [];
+    const add = (id, kw) => { const k = normWords(kw).trim(); if (k) words.push({ id, k }); };
+    Object.entries(window.SPECIES_KEYWORDS || {}).forEach(([id, kws]) => { if (speciesById(id)) kws.forEach(k => add(id, k)); });
+    state.species.filter(s => !s.builtin).forEach(s => [s.es, s.ca, s.sci].filter(Boolean).forEach(k => add(s.id, k)));   // espècies pròpies
+    (window.NOT_SPECIES || []).forEach(k => add('', k));
+    const byWord = new Map();
+    words.forEach(w => { if (!byWord.has(w.k)) byWord.set(w.k, new Set()); byWord.get(w.k).add(w.id); });
+    const found = new Set();
+    [...byWord.keys()].sort((a, b) => b.length - a.length).forEach(k => {
+      if (!hay.includes(' ' + k + ' ')) return;
+      byWord.get(k).forEach(id => { if (id) found.add(id); });
+      hay = hay.split(' ' + k + ' ').join(' | ');
+    });
+    return { species: [...found], generic: (window.GENERIC_MUSHROOMS || []).some(k => hay.includes(' ' + k + ' ')) };
+  }
+  /*
+   * A quin bolet va una recepta: mana el títol; si el títol no en diu cap, els ingredients.
+   * Si només parla de «bolets» en general, o en barreja tres o més, va a «bolets variats».
+   */
+  function classifyRecipe(title, ingredients) {
+    const inTitle = scanSpecies(title);
+    if (inTitle.species.length) return { species: inTitle.species, mixed: false };
+    const ing = scanSpecies((ingredients || []).join(' \n '));
+    if (ing.species.length > 2) return { species: [], mixed: true };
+    if (ing.species.length) return { species: ing.species, mixed: false };
+    return { species: [], mixed: inTitle.generic || ing.generic };
   }
 
   function openRecipeImport() {
@@ -2245,18 +2304,22 @@
       }
       if (!dlg.open) return;
       // els bolets es busquen al títol i als ingredients (no a la descripció, que sovint cita sinònims)
-      rec.species = detectSpecies([rec.title, ...rec.ingredients].join(' \n '));
+      Object.assign(rec, classifyRecipe(rec.title, rec.ingredients));
       const complete = rec.complete;
       delete rec.complete;
       dlg.close();
       openRecipeEditor(null, { ...rec, imported: true });
-      toast(t(complete ? (rec.species.length ? 'recipe.importOk' : 'recipe.importNoSpecies') : 'recipe.importPartial'));
+      toast(t(complete ? (rec.species.length || rec.mixed ? 'recipe.importOk' : 'recipe.importNoSpecies') : 'recipe.importPartial'));
     });
     setTimeout(() => form.url.focus(), 50);
   }
 
+  function showOnPlate(ids) {
+    const cur = plateSelection().map(x => x.id);
+    if (ids.length && !ids.some(x => cur.includes(x))) state.plateSel = cur.concat(ids[0]);
+  }
   /* ---------- Editor de recetas propias ---------- */
-  function openRecipeEditor(id, prefill) {
+  function openRecipeEditor(id, prefill, onSaved) {
     const existing = id ? state.recipes.find(x => x.id === id) : null;
     const preSel = plateSelection().map(s => s.id);
     const r = existing ? { ...existing } : {
@@ -2264,8 +2327,9 @@
       species: preSel.length === 1 ? preSel : [], ingredients: [], steps: [], source: '', image: '',
       ...(prefill || {})
     };
-    const chosen = new Set(r.species);
-    const list = sortedSpecies(true, r.species);
+    const chosen = new Set(r.species || []);
+    const all = sortedSpecies(true, r.species || []);
+    const list = all.filter(s => chosen.has(s.id)).concat(all.filter(s => !chosen.has(s.id)));   // els triats, a dalt
     const body = `
       ${r.source ? `<p class="small muted recipe-src">${t('recipe.source')}: <a href="${esc(r.source)}" target="_blank" rel="noopener">${esc(r.source)}</a></p>` : ''}
       <label class="f"><span>${t('recipe.titleField')}</span><input name="title" value="${esc(r.title)}" required></label>
@@ -2275,6 +2339,8 @@
         <label class="f grow"><span>${t('recipe.servesField')}</span><input name="serves" type="number" inputmode="numeric" min="0" value="${esc(r.serves)}"></label>
       </div>
       <div class="f"><span>${t('recipe.species')}</span>
+        <p class="small rsp-sel" id="rSpSel" aria-live="polite"></p>
+        <label class="check"><input type="checkbox" name="mixed" ${r.mixed ? 'checked' : ''}> <span>🍄 ${t('recipe.mixedOpt')}</span></label>
         <input type="search" id="rSpSearch" placeholder="${t('common.search')}">
         <ul class="list pick-list compact-list">
           ${list.map(s => `<li data-q="${esc((s.es + ' ' + s.ca + ' ' + s.sci).toLowerCase())}"><label class="pick-item">
@@ -2292,6 +2358,27 @@
       <button type="submit" class="btn primary">${t('common.save')}</button>`;
     const dlg = openSheet(existing ? t('recipe.edit') : (r.imported ? t('recipe.importReview') : t('recipe.new')), body, foot);
     const form = $('form', dlg);
+    const boxes = $$('.pick-list input', dlg);
+    const showSel = () => {
+      const names = boxes.filter(b => b.checked).map(b => spName(speciesById(b.value)));
+      $('#rSpSel', dlg).textContent = form.mixed.checked ? t('recipe.goesTo', { n: t('plate.mixed') })
+        : names.length ? t('recipe.goesTo', { n: names.join(', ') }) : t('recipe.pickSpecies');
+    };
+    // en una recepta nova, els bolets es marquen sols segons el títol i els ingredients, fins que els tries tu
+    let touched = !!existing;
+    boxes.forEach(b => b.onchange = () => { touched = true; if (b.checked) form.mixed.checked = false; showSel(); });
+    form.mixed.onchange = () => { touched = true; if (form.mixed.checked) boxes.forEach(b => { b.checked = false; }); showSel(); };
+    const autoPick = () => {
+      if (touched) return;
+      const c = classifyRecipe(form.title.value, form.ingredients.value.split('\n'));
+      if (!c.species.length && !c.mixed) return;
+      boxes.forEach(b => { b.checked = c.species.includes(b.value); });
+      form.mixed.checked = c.mixed;
+      showSel();
+    };
+    form.title.addEventListener('input', autoPick);
+    form.ingredients.addEventListener('input', autoPick);
+    showSel();
     $('#rSpSearch', dlg).oninput = e => {
       const q = e.target.value.trim().toLowerCase();
       $$('.pick-list li', dlg).forEach(li => { li.hidden = q && !li.dataset.q.includes(q); });
@@ -2312,15 +2399,16 @@
         source: r.source || '',
         image: r.image || ''
       };
+      if (form.mixed.checked) { rec.mixed = true; rec.species = []; }
       if (!rec.title) { err.textContent = t('recipe.errTitle'); err.hidden = false; return; }
-      if (!rec.species.length) { err.textContent = t('recipe.errSpecies'); err.hidden = false; return; }
+      if (!rec.species.length && !rec.mixed) { err.textContent = t('recipe.errSpecies'); err.hidden = false; return; }
       const idx = state.recipes.findIndex(x => x.id === rec.id);
       if (idx >= 0) state.recipes[idx] = rec; else state.recipes.push(rec);
       // que la receta se vea: si ninguno de sus bolets está seleccionado, se añade el primero
-      const curSel = plateSelection().map(x => x.id);
-      if (!rec.species.some(x => curSel.includes(x))) state.plateSel = curSel.concat(rec.species[0]);
+      showOnPlate(rec.species);
       state.plateTab = 'recipes';
       save(); dlg.close(); toast(t('common.saved')); render();
+      if (onSaved) onSaved(rec);
     });
   }
 
@@ -2978,41 +3066,73 @@
     });
   }
 
+  /* Bolets d'una recepta rebuda: pel codi, pel nom (espècies pròpies de l'amic) o pel text de la recepta */
+  function receivedSpecies(d) {
+    const key = x => normWords(x).trim();
+    const ids = new Set();
+    (d.species || []).forEach(id => {
+      if (speciesById(id)) { ids.add(id); return; }
+      const info = (d.speciesNames || []).find(x => x.id === id);
+      if (!info) return;
+      const names = [info.es, info.ca, info.sci].filter(Boolean).map(key);
+      const same = state.species.find(s => [s.es, s.ca, s.sci].filter(Boolean).some(n => names.includes(key(n))));
+      if (same) ids.add(same.id);
+    });
+    if (ids.size) return { species: [...ids], mixed: false };
+    return d.mixed ? { species: [], mixed: true } : classifyRecipe(d.title, d.ingredients);
+  }
   /* Afegir al meu catàleg una ubicació o recepta rebuda */
+  const accepting = new Set();
   async function acceptInboxItem(it) {
+    if (accepting.has(it.id)) return;      // doble toc
     const d = it.data || {};
+    const finish = async () => {
+      accepting.add(it.id);
+      try { await cloud.deleteInboxItem(it.id); } catch (e) { console.warn(e); accepting.delete(it.id); }
+    };
     if (it.type === 'location') {
       const loc = { id: uid(), name: uniqueLocName(d.name || '?', null), area: d.area || '', lat: d.lat || '', lng: d.lng || '' };
       state.locations.push(loc);
       save();
       toast(t('friends.acceptedLoc', { n: loc.name }));
-    } else {
-      const rec = {
-        id: 'r-' + uid(), title: d.title || '', intro: d.intro || '', time: d.time || '', serves: d.serves || '',
-        species: (d.species || []).filter(id => speciesById(id)),
-        ingredients: d.ingredients || [], steps: d.steps || [], source: d.source || '', image: d.image || ''
-      };
-      if (!rec.title || !rec.species.length) {
-        openRecipeEditor(null, { ...rec, imported: true });   // falta el bolet: que el triï
-      } else {
-        state.recipes.push(rec);
-        const curSel = plateSelection().map(x => x.id);
-        if (!rec.species.some(x => curSel.includes(x))) state.plateSel = curSel.concat(rec.species[0]);
-        save();
-        toast(t('friends.acceptedRecipe', { n: rec.title }));
-      }
+      return finish();
     }
-    try { await cloud.deleteInboxItem(it.id); } catch (e) { console.warn(e); }
+    // recepta que ja ve amb l'app: no se'n fa una còpia, només es mostra
+    const own = d.builtin && RECIPES.find(r => r.id === d.builtin);
+    const rec = own || {
+      id: 'r-' + uid(), title: d.title || '', intro: d.intro || '', time: d.time || '', serves: d.serves || '',
+      ingredients: d.ingredients || [], steps: d.steps || [], source: d.source || '', image: d.image || '', ...receivedSpecies(d)
+    };
+    if (!own && (!rec.title || (!rec.species.length && !rec.mixed))) {
+      // falta el bolet: que el triï. No s'esborra de la safata fins que es desa.
+      openRecipeEditor(null, { ...rec, imported: true }, finish);
+      return;
+    }
+    if (!own) state.recipes.push(rec);
+    showOnPlate(rec.mixed ? [] : rec.species || []);
+    state.plateTab = 'recipes';
+    go('plate');
+    openRecipe(rec.id);
+    toast(t(own ? 'friends.alreadyHave' : 'friends.acceptedRecipe', { n: recipeText({ ...rec, custom: !own }).title }));
+    return finish();
   }
 
   /* Triar amics i enviar-los una ubicació o una recepta */
-  function shareWithFriends(item, name) {
+  async function shareWithFriends(item, name) {
     if (mode !== 'cloud' || !cloud || !cloud.sendToFriend) return;
-    if (!myViewers.length) { toast(t('friends.noFriendsYet')); return; }
+    // amics en qualsevol dels dos sentits: els que he afegit jo i els que m'han afegit a mi
+    const people = myViewers.concat(sharedWithMe.filter(f => !myViewers.some(m => m.uid === f.uid)));
+    if (!people.length) {
+      if (await confirmBox(t('friends.noFriendsYet'), { title: t('friends.pickTitle'), ok: t('friends.open'), danger: false })) {
+        $$('dialog[open]', document).forEach(d => d.close());
+        go('friends');
+      }
+      return;
+    }
     const body = `
       <p class="small">${t('friends.pickHint', { n: esc(name || '') })}</p>
-      <ul class="list pick-list">${myViewers.map(f => `<li><label class="pick-item">
-        <input type="checkbox" value="${esc(f.uid)}" ${myViewers.length === 1 ? 'checked' : ''}>
+      <ul class="list pick-list">${people.map(f => `<li><label class="pick-item">
+        <input type="checkbox" value="${esc(f.uid)}" ${people.length === 1 ? 'checked' : ''}>
         <span class="avatar sm" aria-hidden="true">${esc(personName(f).charAt(0).toUpperCase())}</span>
         <span class="li-main"><span class="li-title">${esc(personName(f))}</span>${f.name && f.email ? `<span class="li-sub">${esc(f.email)}</span>` : ''}</span>
       </label></li>`).join('')}</ul>
@@ -3023,13 +3143,29 @@
     const dlg = openSheet(t('friends.pickTitle'), body, foot);
     $('form', dlg).addEventListener('submit', async ev => {
       ev.preventDefault();
-      const fids = $$('.pick-list input:checked', dlg).map(b => b.value);
-      if (!fids.length) { const e = $('#err', dlg); e.textContent = t('friends.pickNone'); e.hidden = false; return; }
-      $('button[type=submit]', dlg).disabled = true;
-      let ok = 0;
-      for (const fid of fids) { try { await cloud.sendToFriend(fid, item); ok++; } catch (e) { console.error(e); } }
+      const err = $('#err', dlg), btn = $('button[type=submit]', dlg);
+      const picked = $$('.pick-list input:checked', dlg);
+      if (!picked.length) { err.textContent = t('friends.pickNone'); err.hidden = false; return; }
+      err.hidden = true;
+      btn.disabled = true;
+      btn.textContent = t('friends.sending');
+      // sense connexió l'enviament queda desat al dispositiu i surt sol: no es deixa la finestra esperant
+      const wait = new Promise(r => setTimeout(() => r('queued'), 10000));
+      const res = await Promise.all(picked.map(b => Promise.race([cloud.sendToFriend(b.value, item).then(() => 'ok'), wait])
+        .catch(e => { console.error(e); return (e && e.code) || 'error'; })));
+      const failed = res.filter(x => x !== 'ok' && x !== 'queued');
+      if (failed.length) {
+        // els que ja han sortit es desmarquen, perquè en tornar-ho a provar no els arribi dues vegades
+        picked.forEach((b, i) => { if (res[i] === 'ok' || res[i] === 'queued') b.checked = false; });
+        const who = picked.filter((b, i) => failed.includes(res[i])).map(b => personName(people.find(p => p.uid === b.value))).join(', ');
+        err.textContent = t(failed.includes('permission-denied') ? 'friends.sendDenied' : 'friends.sendErr', { n: who, c: failed[0] });
+        err.hidden = false;
+        btn.disabled = false;
+        btn.textContent = t('friends.send');
+        return;
+      }
       dlg.close();
-      toast(ok ? t(ok === 1 ? 'friends.sent1' : 'friends.sent', { n: ok }) : t('share.err'));
+      toast(res.includes('queued') ? t('friends.queued') : t(res.length === 1 ? 'friends.sent1' : 'friends.sent', { n: res.length }));
     });
   }
 
@@ -3227,9 +3363,15 @@
       render();
       api.subscribe(onCloudData);
       if (api.watchInbox) api.watchInbox(items => {
+        const before = new Set(inbox.map(x => x.id));
+        const fresh = items.filter(x => !before.has(x.id));
         inbox = items;
         applyChrome();
-        if (mode === 'cloud' && state.tab === 'friends' && !viewing) render();
+        if (mode !== 'cloud' || viewing) return;
+        if (state.tab === 'friends') render(); else updateInboxBanner();
+        if (fresh.length) toast('📥 ' + (fresh.length === 1
+          ? t(fresh[0].type === 'location' ? 'friends.gotLocation' : 'friends.gotRecipe', { n: fresh[0].fromName || fresh[0].fromEmail || '?' })
+          : t('friends.gotMany', { n: fresh.length })));
       });
       if (api.watchShares) api.watchShares(
         list => { myViewers = list; if (mode === 'cloud' && ['settings', 'friends'].includes(state.tab) && !viewing) render(); },

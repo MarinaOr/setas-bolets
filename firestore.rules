@@ -29,13 +29,14 @@ service cloud.firestore {
       }
 
       // Bandeja de entrada: ubicaciones y recetas que envían los amigos.
-      // Solo puede enviar quien tiene al destinatario ({uid}) en su lista de amigos.
+      // Puede enviar quien tiene al destinatario ({uid}) en su lista de amigos, o está en la suya.
       match /inbox/{itemId} {
         allow create: if signedIn()
           && request.resource.data.fromUid == request.auth.uid
           && request.resource.data.type in ['location', 'recipe']
-          && exists(sharePath(request.auth.uid))
-          && uid in get(sharePath(request.auth.uid)).data.viewers;
+          && (isViewer(uid)
+            || (exists(sharePath(request.auth.uid))
+              && uid in get(sharePath(request.auth.uid)).data.viewers));
       }
     }
 
