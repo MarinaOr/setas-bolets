@@ -829,6 +829,7 @@
         <select name="loc">${locOptions()}</select>
         <div class="row-inline loc-actions">
           <button type="button" class="btn small ghost" id="hereBtn">${t('outing.here')}</button>
+          <button type="button" class="btn small ghost" id="photoLocBtn">${t('photo.btn')}</button>
           <button type="button" class="btn small ghost" id="newLocBtn">${t('outing.newLocation')}</button>
         </div>
       </div>
@@ -867,6 +868,7 @@
       form.loc.value = loc.id;
     };
     $('#newLocBtn', dlg).onclick = () => openLocation(null, useLocation);
+    $('#photoLocBtn', dlg).onclick = () => addLocationFromPhoto(useLocation);
     $('#hereBtn', dlg).onclick = async () => {
       let p;
       try { p = await getPosition(); } catch (e) { gpsFail(e); return; }
@@ -983,6 +985,7 @@
         </div>
         <div class="row-inline">
           <button type="button" class="btn small ghost" id="gps">📍 ${t('location.gps')}</button>
+          <button type="button" class="btn small ghost" id="photoCoords">${t('photo.btn')}</button>
           <button type="button" class="btn small ghost" id="clearCoords">${t('location.clearCoords')}</button>
           <a class="btn small ghost" id="gmaps" target="_blank" rel="noopener" hidden>${t('location.openMap')}</a>
         </div>
@@ -1077,6 +1080,11 @@
       try { const p = await getPosition(); setPoint(p.lat, p.lng, true); }
       catch (e) { gpsFail(e); }
     };
+    $('#photoCoords', dlg).onclick = () => openPhotoCoords(r => {
+      if (r.search) { q.value = r.search; qTouched = true; runSearch(); return; }
+      if (r.name && canFill('name')) form.name.value = uniqueLocName(r.name, l.id);
+      setPoint(r.lat, r.lng, true);
+    });
     $('#clearCoords', dlg).onclick = async () => {
       if (!getLL() || !(await confirmBox(t('location.clearCoordsConfirm')))) return;
       form.lat.value = ''; form.lng.value = ''; placeMarker(false); updateLink();
@@ -1126,6 +1134,7 @@
       });
     };
     $('#mapGo', dlg).onclick = runSearch;
+    if (prefill && prefill.search) { q.value = prefill.search; qTouched = true; runSearch(); }
     q.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); runSearch(); } });
 
     if (existing) $('#del', dlg).onclick = async () => {
@@ -1341,6 +1350,103 @@
     const near = nearestLocation(p.lat, p.lng, NEAR_M);
     if (near) { toast(t('location.nearbyExists', { n: near.loc.name })); openLocation(near.loc.id, onSaved); return; }
     openLocation(null, onSaved, { lat: p.lat.toFixed(5), lng: p.lng.toFixed(5) });
+  }
+
+  /* ---------- Ubicació des d'una foto (llibre, cartell, captura de Google Maps) ---------- */
+  function addLocationFromPhoto(onSaved) {
+    openPhotoCoords(r => openLocation(null, onSaved, r.search ? { search: r.search }
+      : { lat: r.lat.toFixed(5), lng: r.lng.toFixed(5), name: uniqueLocName(r.name, null) }));
+  }
+  /* onPick rep { lat, lng, name } o bé { search } si només s'ha trobat el nom d'un lloc */
+  function openPhotoCoords(onPick) {
+    const body = `
+      <p class="muted small">${t('photo.intro')}</p>
+      <div class="row-inline photo-btns">
+        <label class="btn primary grow">📷 ${t('photo.take')}<input type="file" accept="image/*" capture="environment" id="phCam"></label>
+        <label class="btn ghost grow">🖼️ ${t('photo.pick')}<input type="file" accept="image/*" id="phPick"></label>
+      </div>
+      <img id="phImg" class="photo-prev" alt="${t('photo.preview')}" hidden>
+      <p class="small" id="phStatus" role="status" aria-live="polite" hidden></p>
+      <label class="f"><span>${t('location.coords')}</span>
+        <input name="coords" autocomplete="off" spellcheck="false" placeholder="42°07'32.1&quot;N 1°13'55.2&quot;E"></label>
+      <p class="small photo-res" id="phRes" aria-live="polite"></p>
+      <ul class="list" id="phList" hidden></ul>`;
+    const foot = `<span class="spacer"></span>
+      <button type="button" class="btn ghost" data-close>${t('common.cancel')}</button>
+      <button type="submit" class="btn primary" id="phUse" disabled>${t('photo.use')}</button>`;
+    const dlg = openSheet(t('photo.title'), body, foot);
+    const form = $('form', dlg), img = $('#phImg', dlg), res = $('#phRes', dlg), use = $('#phUse', dlg), list = $('#phList', dlg);
+    let cur = null, run = 0, seq = 0, url = '', place = '';   // place: nom llegit a la foto
+    const say = m => { const p = $('#phStatus', dlg); p.textContent = m || ''; p.hidden = !m; };
+    const show = r => {
+      cur = r;
+      use.disabled = !r;
+      // la península, les illes i els països del voltant: fora d'aquí, segurament s'ha llegit malament un número
+      const far = r && (r.lat < 27 || r.lat > 52 || r.lng < -19 || r.lng > 12);
+      res.textContent = !r ? '' : `📍 ${r.lat.toFixed(5)}, ${r.lng.toFixed(5)}${far ? ' · ⚠ ' + t('photo.far') : ''}`;
+    };
+    // el codi curt de Google Maps («46GJ+6Q Gavarra») necessita saber on és el poble
+    const fromPlus = async p => {
+      const mine = ++seq;
+      let ref = null;
+      if (p.code.indexOf('+') === 4) {
+        if (!p.place) { show(null); res.textContent = t('photo.plusNoPlace'); return; }
+        res.textContent = t('location.searching');
+        try { const l = await searchPlaces(p.place); if (l.length) ref = { lat: +l[0].lat, lng: +l[0].lng }; } catch (e) { /* sense connexió */ }
+        if (mine !== seq || !dlg.open) return;
+      }
+      const c = Coords.decodePlus(p.code, ref);
+      show(c && { ...c, name: '' });
+      if (!c) res.textContent = t('photo.plusErr', { n: p.place });
+    };
+    const readField = name => {
+      seq++;
+      const txt = form.coords.value, c = Coords.parse(txt)[0];
+      if (c) { show({ ...c, name: c.name || name || '' }); return; }
+      show(null);
+      const p = Coords.plusCodes(txt)[0];
+      if (p) fromPlus(p); else if (txt.trim()) res.textContent = t('photo.badText');
+    };
+    let typing = null;
+    form.coords.addEventListener('input', () => { clearTimeout(typing); typing = setTimeout(() => readField(place), 500); });
+    const setList = (items, onTap) => {
+      list.hidden = !items.length;
+      list.innerHTML = items.map((x, i) => `<li><button type="button" class="list-item" data-i="${i}"><span class="li-main"><span class="li-title">${esc(x)}</span></span></button></li>`).join('');
+      $$('[data-i]', list).forEach(b => b.onclick = () => onTap(+b.dataset.i));
+    };
+    const done = r => { dlg.close(); onPick(r); };
+    const read = async file => {
+      if (!file) return;
+      const mine = ++run;
+      if (url) URL.revokeObjectURL(url);
+      url = URL.createObjectURL(file);
+      img.src = url; img.hidden = false;
+      form.coords.value = ''; place = ''; readField(''); setList([]);
+      say('⏳ ' + t('photo.loading'));
+      const stale = () => mine !== run || !dlg.open;
+      let out;
+      try { out = await Coords.readImage(url, { onStep: (i, n) => { if (!stale()) say('⏳ ' + t('photo.reading', { i, n })); }, cancelled: stale }); }
+      catch (e) {
+        if (stale()) return;
+        if (e.message === 'image') img.hidden = true;
+        say('⚠ ' + t(e.message === 'image' ? 'photo.badImage' : e.message === 'ocr-load' ? 'photo.needNet' : 'photo.failed'));
+        return;
+      }
+      if (!out || stale()) return;
+      const found = out.coords.length ? out.coords : out.plus;
+      if (found.length) {
+        const pick = i => { form.coords.value = found[i].raw; place = found[i].name || ''; readField(place); };
+        say('✓ ' + t(found.length > 1 ? 'photo.foundMany' : 'photo.found'));
+        if (found.length > 1) setList(found.map(f => [f.name || f.place, f.raw].filter(Boolean).join(' · ')), pick);
+        pick(0);
+      } else if (out.lines.length) {
+        say(t('photo.onlyNames'));
+        setList(out.lines.slice(0, 8), i => done({ search: out.lines[i] }));
+      } else say('⚠ ' + t('photo.nothing'));
+    };
+    ['#phCam', '#phPick'].forEach(k => { $(k, dlg).onchange = e => { read(e.target.files[0]); e.target.value = ''; }; });
+    dlg.addEventListener('close', () => { run++; if (url) URL.revokeObjectURL(url); });
+    form.addEventListener('submit', ev => { ev.preventDefault(); if (cur) done(cur); });
   }
 
   /* ---------- Especie ---------- */
@@ -1606,7 +1712,8 @@
       const counts = new Map();
       state.outings.forEach(o => counts.set(o.locationId, (counts.get(o.locationId) || 0) + 1));
       const locs = sortedLocations();
-      html += `<button class="btn primary block" id="addHere" type="button">${t('catalog.addHere')}</button>`;
+      html += `<button class="btn primary block" id="addHere" type="button">${t('catalog.addHere')}</button>
+        <button class="btn ghost block" id="addPhoto" type="button">${t('photo.addBtn')}</button>`;
       if (locs.some(hasCoords)) html += `<div id="locsMap" class="map locs-map" role="region" aria-label="${t('catalog.locations')}"></div>`;
       html += locs.length ? `<ul class="list">${locs.map(l => `
         <li class="row-del"><button class="list-item" data-loc="${l.id}" type="button">
@@ -1642,6 +1749,7 @@
       $$('[data-delloc]', v).forEach(b => b.onclick = () => deleteLocation(b.dataset.delloc));
       $('#addLoc', v).onclick = () => openLocation(null);
       $('#addHere', v).onclick = () => addLocationHere();
+      $('#addPhoto', v).onclick = () => addLocationFromPhoto();
       renderLocationsMap($('#locsMap', v));
       $('#impLoc', v).onclick = () => $('#locFile', v).click();
       $('#locFile', v).onchange = e => { importLocationsFile(e.target.files[0]); e.target.value = ''; };

@@ -1,10 +1,10 @@
 /* Service worker: l'app funciona sense connexió (al bosc). Puja CACHE en publicar canvis. */
-const CACHE = 'gulets-v21';
+const CACHE = 'gulets-v22';
 const RUNTIME = 'gulets-runtime';
 const TILES = 'gulets-tiles';          // mapes descarregats per fer-los servir sense cobertura
 const ASSETS = [
   './', 'index.html', 'manifest.webmanifest', 'css/styles.css',
-  'js/i18n.js', 'js/data.js', 'js/charts.js', 'js/recipes.js', 'js/recipes-more.js', 'js/recipes-extra.js', 'js/recipes-4.js', 'js/culinary.js', 'js/app.js',
+  'js/i18n.js', 'js/data.js', 'js/charts.js', 'js/recipes.js', 'js/recipes-more.js', 'js/recipes-extra.js', 'js/recipes-4.js', 'js/culinary.js', 'js/coords.js', 'js/app.js',
   'js/cloud.js', 'js/firebase-config.js',
   'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png', 'icons/apple-touch-icon.png'
 ];
@@ -74,6 +74,8 @@ self.addEventListener('fetch', e => {
     e.respondWith(ignTile(req));
     return;
   }
+  // Lector de text de les fotos (versió fixa): es desa el primer cop que es fa servir
+  if (url.hostname === 'cdn.jsdelivr.net' && url.pathname.includes('tesseract.js')) { e.respondWith(cacheFirst(req, RUNTIME)); return; }
   // Fotos de Wikimedia: caché primer; descripcions de Wikipedia: xarxa primer
   if (url.hostname.endsWith('wikimedia.org')) { e.respondWith(cacheFirst(req, RUNTIME)); return; }
   if (url.hostname.endsWith('.wikipedia.org') && url.pathname.startsWith('/api/rest_v1/page/summary/')) {
