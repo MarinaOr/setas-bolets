@@ -1353,19 +1353,20 @@
   }
 
   /* ---------- Ubicació des d'una foto (llibre, cartell, captura de Google Maps) ---------- */
-  function addLocationFromPhoto(onSaved) {
+  function addLocationFromPhoto(onSaved, file) {
     openPhotoCoords(r => openLocation(null, onSaved, r.search ? { search: r.search }
-      : { lat: r.lat.toFixed(5), lng: r.lng.toFixed(5), name: uniqueLocName(r.name, null) }));
+      : { lat: r.lat.toFixed(5), lng: r.lng.toFixed(5), name: uniqueLocName(r.name, null) }), file);
   }
   /* onPick rep { lat, lng, name } o bé { search } si només s'ha trobat el nom d'un lloc */
-  function openPhotoCoords(onPick) {
+  function openPhotoCoords(onPick, file) {
     const body = `
       <p class="muted small">${t('photo.intro')}</p>
       <div class="row-inline photo-btns">
         <label class="btn primary grow">📷 ${t('photo.take')}<input type="file" accept="image/*" capture="environment" id="phCam"></label>
         <label class="btn ghost grow">🖼️ ${t('photo.pick')}<input type="file" accept="image/*" id="phPick"></label>
       </div>
-      <img id="phImg" class="photo-prev" alt="${t('photo.preview')}" hidden>
+      <div class="photo-wrap" id="phWrap" hidden><img id="phImg" class="photo-prev" alt="${t('photo.preview')}"><span class="photo-band" id="phBand" hidden></span></div>
+      <p class="muted small" id="phTap" hidden>👆 ${t('photo.tap')}</p>
       <p class="small" id="phStatus" role="status" aria-live="polite" hidden></p>
       <label class="f"><span>${t('location.coords')}</span>
         <input name="coords" autocomplete="off" spellcheck="false" placeholder="42°07'32.1&quot;N 1°13'55.2&quot;E"></label>
@@ -1381,8 +1382,7 @@
     const show = r => {
       cur = r;
       use.disabled = !r;
-      // la península, les illes i els països del voltant: fora d'aquí, segurament s'ha llegit malament un número
-      const far = r && (r.lat < 27 || r.lat > 52 || r.lng < -19 || r.lng > 12);
+      const far = r && !Coords.isNear(r);
       res.textContent = !r ? '' : `📍 ${r.lat.toFixed(5)}, ${r.lng.toFixed(5)}${far ? ' · ⚠ ' + t('photo.far') : ''}`;
     };
     // el codi curt de Google Maps («46GJ+6Q Gavarra») necessita saber on és el poble
@@ -1415,21 +1415,34 @@
       $$('[data-i]', list).forEach(b => b.onclick = () => onTap(+b.dataset.i));
     };
     const done = r => { dlg.close(); onPick(r); };
-    const read = async file => {
-      if (!file) return;
+    const read = async (file, focus) => {
+      if (!file && !focus) return;
       const mine = ++run;
-      if (url) URL.revokeObjectURL(url);
-      url = URL.createObjectURL(file);
-      img.src = url; img.hidden = false;
       form.coords.value = ''; place = ''; readField(''); setList([]);
       say('⏳ ' + t('photo.loading'));
+      $('#phBand', dlg).hidden = !focus;
+      if (file) {
+        $('#phWrap', dlg).hidden = $('#phTap', dlg).hidden = true;
+        // es copia a la memòria: el fitxer temporal de la càmera pot desaparèixer mentre es llegeix
+        let buf = null;
+        try { buf = await file.arrayBuffer(); } catch (e) { console.warn(e); }
+        if (mine !== run || !dlg.open) return;
+        if (!buf || !buf.byteLength) { say('⚠ ' + t('photo.cantOpen')); return; }
+        const isHeic = /ftyp(hei|hev|mif1|msf1)/.test(String.fromCharCode(...new Uint8Array(buf.slice(4, 12))));
+        if (url) URL.revokeObjectURL(url);
+        url = URL.createObjectURL(new Blob([buf], { type: file.type || 'image/jpeg' }));
+        const ok = await new Promise(r => { img.onload = () => r(true); img.onerror = () => r(false); img.src = url; });
+        if (mine !== run || !dlg.open) return;
+        if (!ok) { say('⚠ ' + t(isHeic ? 'photo.heic' : 'photo.badImage')); return; }
+        $('#phWrap', dlg).hidden = $('#phTap', dlg).hidden = false;
+      }
       const stale = () => mine !== run || !dlg.open;
       let out;
-      try { out = await Coords.readImage(url, { onStep: (i, n) => { if (!stale()) say('⏳ ' + t('photo.reading', { i, n })); }, cancelled: stale }); }
+      try { out = await Coords.readImage(url, { onStep: (i, n) => { if (!stale()) say('⏳ ' + t('photo.reading', { i, n })); }, cancelled: stale, focus }); }
       catch (e) {
         if (stale()) return;
-        if (e.message === 'image') img.hidden = true;
-        say('⚠ ' + t(e.message === 'image' ? 'photo.badImage' : e.message === 'ocr-load' ? 'photo.needNet' : 'photo.failed'));
+        console.error(e);
+        say('⚠ ' + t(e.message === 'image' ? 'photo.badImage' : e.message === 'ocr-load' ? 'photo.needNet' : 'photo.failed', { e: String(e.message || e).slice(0, 80) }));
         return;
       }
       if (!out || stale()) return;
@@ -1444,9 +1457,23 @@
         setList(out.lines.slice(0, 8), i => done({ search: out.lines[i] }));
       } else say('⚠ ' + t('photo.nothing'));
     };
-    ['#phCam', '#phPick'].forEach(k => { $(k, dlg).onchange = e => { read(e.target.files[0]); e.target.value = ''; }; });
+    ['#phCam', '#phPick'].forEach(k => {
+      const inp = $(k, dlg);
+      inp.onclick = () => { inp.value = ''; };       // permet tornar a triar la mateixa foto
+      inp.onchange = () => read(inp.files[0]);
+    });
+    // tocar la foto on hi ha les coordenades: només es llegeix aquella franja, ampliada
+    img.onclick = ev => {
+      const b = img.getBoundingClientRect(), k = Math.min(b.width / img.naturalWidth, b.height / img.naturalHeight);
+      const w = img.naturalWidth * k, h = img.naturalHeight * k, x = (ev.clientX - b.left - (b.width - w) / 2) / w, y = (ev.clientY - b.top - (b.height - h) / 2) / h;
+      if (x < 0 || x > 1 || y < 0 || y > 1) return;
+      const bh = Math.min(h, Math.max(w, h) * 0.2), band = $('#phBand', dlg);
+      Object.assign(band.style, { left: (b.width - w) / 2 + 'px', width: w + 'px', height: bh + 'px', top: (b.height - h) / 2 + Math.min(h - bh, Math.max(0, y * h - bh / 2)) + 'px' });
+      read(null, { x, y });
+    };
     dlg.addEventListener('close', () => { run++; if (url) URL.revokeObjectURL(url); });
     form.addEventListener('submit', ev => { ev.preventDefault(); if (cur) done(cur); });
+    if (file) read(file);
   }
 
   /* ---------- Especie ---------- */
@@ -2973,15 +3000,27 @@
   async function importLocationsFile(file) {
     if (!file) return;
     let list;
+    // una foto o una captura: es llegeixen les coordenades de la imatge
+    if (/^image\//.test(file.type) || /\.(jpe?g|png|webp|heic|heif|gif|bmp|avif)$/i.test(file.name)) { addLocationFromPhoto(undefined, file); return; }
+    let buf;
+    try { buf = await file.arrayBuffer(); }
+    catch (e) { console.warn(e); toast(t('import.cantOpen')); return; }   // p. ex. un fitxer de Drive que no és al mòbil
     try {
-      const isKmz = /\.kmz$/i.test(file.name);
-      const text = isKmz ? await kmzToText(await file.arrayBuffer()) : await file.text();
-      list = parseLocationsText(isKmz ? 'x.kml' : file.name, text);
-    } catch (e) { toast(t('import.err')); return; }
+      const sig = new Uint8Array(buf.slice(0, 2));
+      const isKmz = sig[0] === 0x50 && sig[1] === 0x4b;                    // ZIP, encara que el nom no acabi en .kmz
+      const text = isKmz ? await kmzToText(buf) : new TextDecoder().decode(buf);
+      try { list = parseLocationsText(isKmz ? 'x.kml' : file.name, text); }
+      catch (e) { list = []; }
+      // un text qualsevol amb coordenades escrites
+      if (!list.length && !text.includes('\u0000') && text.length < 2e6) list = Coords.parse(text).map(c => ({ name: c.name, area: '', c: [c.lat, c.lng] }));
+    } catch (e) { list = []; }
     list = list
       .filter(x => x.c && isFinite(x.c[0]) && isFinite(x.c[1]) && Math.abs(x.c[0]) <= 90 && Math.abs(x.c[1]) <= 180)
       .map((x, i) => ({ name: (x.name || '').trim() || t('import.unnamed', { n: i + 1 }), area: (x.area || '').trim(), lat: x.c[0].toFixed(5), lng: x.c[1].toFixed(5) }));
-    if (!list.length) { toast(t('import.none')); return; }
+    if (!list.length) {
+      if (await confirmBox(t('import.badFile', { n: file.name }), { title: t('import.none'), ok: t('photo.btn'), danger: false })) addLocationFromPhoto();
+      return;
+    }
     const existing = new Set(state.locations.map(l => normKey(l.name)));
     const body = `
       <p>${t('import.found', { n: list.length })}</p>

@@ -1,5 +1,5 @@
 /* Service worker: l'app funciona sense connexió (al bosc). Puja CACHE en publicar canvis. */
-const CACHE = 'gulets-v22';
+const CACHE = 'gulets-v23';
 const RUNTIME = 'gulets-runtime';
 const TILES = 'gulets-tiles';          // mapes descarregats per fer-los servir sense cobertura
 const ASSETS = [

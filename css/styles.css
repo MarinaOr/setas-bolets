@@ -540,6 +540,7 @@ dialog.sheet.confirm { max-width: 440px; }
 .photo-btns label { position: relative; overflow: hidden; text-align: center; cursor: pointer; }
 .photo-btns input { position: absolute; inset: 0; opacity: 0; font-size: 0; cursor: pointer; }
 .photo-btns label:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
-.photo-prev { display: block; width: 100%; max-height: 240px; object-fit: contain; border-radius: 12px; background: var(--surface-2); margin-bottom: 8px; }
-.photo-prev[hidden] { display: none; }
+.photo-wrap { position: relative; margin-bottom: 6px; }
+.photo-prev { display: block; width: 100%; max-height: 300px; object-fit: contain; border-radius: 12px; background: var(--surface-2); cursor: crosshair; }
+.photo-band { position: absolute; border: 2px solid var(--accent); border-radius: 6px; pointer-events: none; }
 .photo-res { min-height: 1.4em; font-weight: 600; }
